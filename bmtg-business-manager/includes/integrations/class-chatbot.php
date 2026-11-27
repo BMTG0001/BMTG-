@@ -13,6 +13,8 @@ class Chatbot {
 	public const OPTION_KEY = 'bmtg_chatbot_settings';
 	public const CONVERSATION_CPT = 'bmtg_chat_conv';
 	public const CRON_RETENTION = 'bmtg_chatbot_retention_cleanup';
+	/** Meta Graph API version pinned per Verification Report. */
+	public const META_GRAPH_VERSION = 'v27.0';
 
 	private Hub $hub;
 
@@ -593,7 +595,8 @@ class Chatbot {
 	}
 
 	private function get_site_context( array $s ): string {
-		$cached = get_transient( 'bmtg_chatbot_site_context_v2' );
+		$version = (int) get_option( 'bmtg_content_version', 0 );
+		$cached  = get_transient( 'bmtg_chatbot_site_context_v' . $version );
 		if ( is_string( $cached ) && $cached !== '' ) {
 			return $this->append_contact_context( $cached, $s );
 		}
@@ -628,7 +631,7 @@ class Chatbot {
 
 		$context = "\nPublished bmtravelgroup.com information (official company knowledge base; use this to guide visitors and explain BMTG services and journeys):\n- " . implode( "\n- ", array_slice( $lines, 0, 40 ) );
 		$context = mb_substr( $context, 0, 6000 );
-		set_transient( 'bmtg_chatbot_site_context_v2', $context, HOUR_IN_SECONDS );
+		set_transient( 'bmtg_chatbot_site_context_v' . $version, $context, HOUR_IN_SECONDS );
 		return $this->append_contact_context( $context, $s );
 	}
 
@@ -1022,8 +1025,11 @@ class Chatbot {
 		try {
 			if ( $channel === 'facebook' ) {
 				$token = (string) $this->hub->credential_store()->get_plaintext( 'meta', 'page_access_token', 'live' );
-				if ( $token === '' ) return;
-				$http->request( 'POST', add_query_arg( 'access_token', $token, 'https://graph.facebook.com/v20.0/me/messages' ), array(
+				if ( $token === '' ) {
+					$this->audit_reply_error( 'facebook', 'missing_page_access_token' );
+					return;
+				}
+				$result = $http->request( 'POST', add_query_arg( 'access_token', $token, 'https://graph.facebook.com/' . self::META_GRAPH_VERSION . '/me/messages' ), array(
 					'headers' => array( 'Content-Type' => 'application/json' ),
 					'body' => wp_json_encode( array(
 						'recipient' => array( 'id' => $recipient_id ),
@@ -1033,12 +1039,16 @@ class Chatbot {
 					'timeout' => 20,
 					'retries' => 1,
 				) );
+				$this->record_reply_result( 'facebook', $result );
 			} elseif ( $channel === 'whatsapp' ) {
 				$token = (string) $this->hub->credential_store()->get_plaintext( 'meta', 'whatsapp_access_token', 'live' );
 				$phone_id = (string) $this->hub->credential_store()->get_plaintext( 'meta', 'whatsapp_phone_number_id', 'live' );
-				if ( $token === '' || $phone_id === '' ) return;
-				$http->request( 'POST', 'https://graph.facebook.com/v20.0/' . rawurlencode( $phone_id ) . '/messages', array(
-					'headers' => array( 'Content-Type' => 'application/json', 'Authorization' => 'Bearer ' . $token ),
+				if ( $token === '' || $phone_id === '' ) {
+					$this->audit_reply_error( 'whatsapp', 'missing_credentials' );
+					return;
+				}
+				$result = $http->request( 'POST', 'https://graph.facebook.com/' . self::META_GRAPH_VERSION . '/' . rawurlencode( $phone_id ) . '/messages', array(
+					'headers' => array( 'Content-Type' => 'application/json', 'Authorization' => 'Bearer [redacted]' ),
 					'body' => wp_json_encode( array(
 						'messaging_product' => 'whatsapp',
 						'to' => $recipient_id,
@@ -1048,9 +1058,38 @@ class Chatbot {
 					'timeout' => 20,
 					'retries' => 1,
 				) );
+				$this->record_reply_result( 'whatsapp', $result );
 			}
 		} catch ( \Throwable $e ) {
-			// best-effort; do not leak errors
+			$this->audit_reply_error( $channel, 'exception:' . $http->sanitize_provider_message( $e->getMessage() ) );
+		}
+	}
+
+	private function audit_reply_error( string $channel, string $reason ): void {
+		try {
+			$this->hub->audit()->log( 'meta', 'reply_' . $channel . '_error', $channel, 'error', $reason );
+		} catch ( \Throwable $e ) {
+			// best-effort; do not throw
+		}
+	}
+
+	private function record_reply_result( string $channel, array $result ): void {
+		$status = (int) ( $result['status'] ?? 0 );
+		$error  = (string) ( $result['error'] ?? '' );
+		if ( $status >= 200 && $status < 300 ) {
+			try {
+				$this->hub->audit()->log( 'meta', 'reply_' . $channel . '_ok', $channel, 'ok', 'http_' . $status );
+			} catch ( \Throwable $e ) {
+				// best-effort
+			}
+			return;
+		}
+		// Log response code + error type only; never the token or body.
+		$detail = $error !== '' ? $error : 'http_' . $status;
+		try {
+			$this->hub->audit()->log( 'meta', 'reply_' . $channel . '_error', $channel, 'error', $detail );
+		} catch ( \Throwable $e ) {
+			// best-effort
 		}
 	}
 }

@@ -21,6 +21,10 @@ class Activator {
 		if ( ! wp_next_scheduled( Health::CRON_HOOK ) ) {
 			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', Health::CRON_HOOK );
 		}
+		// Content scheduler tick (every 5 minutes).
+		if ( class_exists( '\\BMTG\\Integrations\\Content_Scheduler' ) && ! wp_next_scheduled( \\BMTG\\Integrations\\Content_Scheduler::CRON_HOOK ) ) {
+			wp_schedule_event( time() + ( 5 * MINUTE_IN_SECONDS ), '5min', \\BMTG\\Integrations\\Content_Scheduler::CRON_HOOK );
+		}
 		// Key rotation background batch hook - no schedule by default.
 	}
 

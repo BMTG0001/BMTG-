@@ -18,6 +18,7 @@ class Hub {
 	private ?Manager $manager = null;
 	private ?Rest $rest = null;
 	private ?Key_Rotation $key_rotation = null;
+	private ?Content_Rest $content_rest = null;
 
 	public static function instance(): Hub {
 		if ( null === self::$instance ) {
@@ -43,10 +44,35 @@ class Hub {
 		$this->rest             = new Rest( $this->registry, $this->config, $this->credential_store, $this->token_store, $this->oauth_flow, $this->manager, $this->health, $this->audit );
 		$this->key_rotation     = new Key_Rotation( $this->config, $this->credential_store, $this->token_store, $this->audit );
 
+		// Content & Social Automation migration (Phase 3).
+		$content_migrations = new Content_Migrations();
+		$content_migrations->maybe_migrate();
+		if ( ! get_option( 'bmtg_content_version', false ) ) {
+			update_option( 'bmtg_content_version', 0, false );
+		}
+		// Content capabilities.
+		if ( class_exists( '\\BMTG\\CRM\\Capabilities' ) ) {
+			\BMTG\CRM\Capabilities::add_caps();
+		}
+		$this->add_content_capabilities();
+
 		$this->registry->register_defaults();
 		$this->rest->register_hooks();
 		$this->health->register_hooks();
 		$this->key_rotation->register_hooks();
+
+		// Content & Social REST routes.
+		$this->content_rest = new Content_Rest( $this->registry, $this->config, $this->credential_store, $this->token_store, $this->http_client, $this->audit );
+		$this->content_rest->register_hooks();
+
+		// Content scheduler (tick every 5 min).
+		Content_Scheduler::register_hooks();
+
+		// Cache release hooks (Section 3.9).
+		add_action( 'save_post', array( $this, 'bump_content_version_on_save' ), 10, 3 );
+		add_action( 'deleted_post', array( $this, 'bump_content_version_on_save' ) );
+		add_action( 'updated_option', array( $this, 'bump_content_version_on_option_change' ), 10, 3 );
+		add_action( 'admin_init', array( $this, 'maybe_clear_caches_action' ) );
 
 		// CRM foundation (Phase 2).
 		if ( class_exists( '\\BMTG\\CRM\\Module' ) ) {
@@ -144,4 +170,59 @@ class Hub {
 	public function health(): Health { return $this->health; }
 	public function audit(): Audit { return $this->audit; }
 	public function key_rotation(): Key_Rotation { return $this->key_rotation; }
+	public function content_rest(): Content_Rest { return $this->content_rest; }
+
+	/* ------------------------------------------------------------------ */
+	/* Cache release (Section 3.9)                                        */
+	/* ------------------------------------------------------------------ */
+
+	public function bump_content_version_on_save( $post_id, $post = null, $update = false ): void {
+		if ( $post === null ) {
+			$post = get_post( $post_id );
+		}
+		if ( ! $post ) return;
+		// Skip revisions and autosaves.
+		if ( $post->post_type === 'revision' ) return;
+		if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) return;
+		$this->bump_content_version();
+	}
+
+	public function bump_content_version_on_option_change( $option, $old_value, $new_value ): void {
+		$tracked = array( 'bmtg_chatbot_settings', 'bmtg_social_settings', 'bmtg_integrations_db_version' );
+		if ( in_array( $option, $tracked, true ) ) {
+			$this->bump_content_version();
+		}
+	}
+
+	public function maybe_clear_caches_action(): void {
+		if ( is_admin() && current_user_can( 'bmtg_scheduler_control' ) && isset( $_GET['bmtg_clear_caches'] ) ) {
+			check_admin_referer( 'bmtg_clear_caches' );
+			$this->bump_content_version();
+			add_action( 'admin_notices', function() {
+				echo '<div class="notice notice-success"><p>' . esc_html__( 'BMTG caches cleared (version bumped).', 'bmtg-business-manager' ) . '</p></div>';
+			} );
+		}
+	}
+
+	private function bump_content_version(): void {
+		$v = (int) get_option( 'bmtg_content_version', 0 );
+		update_option( 'bmtg_content_version', $v + 1, false );
+	}
+
+	private function add_content_capabilities(): void {
+		$caps = array(
+			'bmtg_content_create',
+			'bmtg_content_approve',
+			'bmtg_content_publish',
+			'bmtg_scheduler_control',
+		);
+		$role = get_role( 'administrator' );
+		if ( $role ) {
+			foreach ( $caps as $cap ) {
+				if ( ! $role->has_cap( $cap ) ) {
+					$role->add_cap( $cap );
+				}
+			}
+		}
+	}
 }
