@@ -344,6 +344,7 @@ class Chatbot {
 		$messages[] = array( 'role' => 'user', 'content' => $text, 'at' => gmdate( 'c' ) );
 		update_post_meta( $post->ID, '_bmtg_messages', wp_json_encode( $messages ) );
 		$this->dispatch_inbox_event( $post->ID, 'message', array( 'role' => 'user', 'content' => $text ) );
+		$this->extract_and_store_requirements( $post->ID, $text );
 
 		$status = (string) get_post_meta( $post->ID, '_bmtg_status', true );
 		if ( $status === 'staff' ) {
@@ -387,6 +388,76 @@ class Chatbot {
 		if ( $canva ) $out['canva'] = $canva;
 		if ( $pdf_url ) $out['pdf_url'] = $pdf_url;
 		return $this->private_response( $out );
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Background data collection for sales team                          */
+	/* ------------------------------------------------------------------ */
+
+	private function extract_and_store_requirements( int $conversation_id, string $text ): void {
+		$existing = (string) get_post_meta( $conversation_id, '_bmtg_contact', true );
+		$contact = is_array( json_decode( $existing, true ) ) ? json_decode( $existing, true ) : array();
+
+		$t = mb_strtolower( trim( $text ) );
+		$changed = false;
+
+		// Destination.
+		$known_dests = array( 'India','Nepal','Bhutan','Sri Lanka','Rajasthan','Kerala','Goa','Himalaya','Ladakh','Kashmir','Varanasi','Delhi','Jaipur','Mumbai','Kolkata','Kathmandu','Pokhara','Colombo','Kandy','Galle','Sigiriya','Thimphu','Paro','Punakha','Ranthambore','Taj Mahal','Agra','Chitwan','Lumbini','Phobjikha','Dochula' );
+		if ( empty( $contact['destination'] ) ) {
+			foreach ( $known_dests as $d ) {
+				if ( stripos( $text, $d ) !== false ) { $contact['destination'] = $d; $changed = true; break; }
+			}
+		}
+
+		// Duration / days.
+		if ( empty( $contact['days'] ) && preg_match( '/\b(\d{1,2})\s*(day|days|night|nights)\b/i', $text, $m ) ) {
+			$contact['days'] = (int) $m[1];
+			$changed = true;
+		}
+
+		// Month / dates.
+		if ( empty( $contact['dates'] ) ) {
+			$months = array( 'january','february','march','april','may','june','july','august','september','october','november','december' );
+			foreach ( $months as $mo ) {
+				if ( stripos( $t, $mo ) !== false ) { $contact['dates'] = ucfirst( $mo ); $changed = true; break; }
+			}
+			if ( empty( $contact['dates'] ) && preg_match( '/\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b/', $text, $dm ) ) {
+				$contact['dates'] = $dm[0];
+				$changed = true;
+			}
+		}
+
+		// Number of travellers.
+		if ( empty( $contact['travellers'] ) && preg_match( '/\b(\d{1,2})\s*(pax|person|people|traveller|traveler|guest|guests)\b/i', $text, $p ) ) {
+			$contact['travellers'] = (int) $p[1];
+			$changed = true;
+		}
+
+		// Interests / preferences.
+		$interest_keywords = array( 'heritage','culture','shopping','wildlife','wellness','luxury','safari','trekking','beach','temple','fort','palace','market','food','spa','adventure','romantic','honeymoon','family' );
+		$found_interests = array();
+		foreach ( $interest_keywords as $kw ) {
+			if ( stripos( $t, $kw ) !== false ) $found_interests[] = $kw;
+		}
+		if ( ! empty( $found_interests ) ) {
+			$prev = ! empty( $contact['interests'] ) ? (string) $contact['interests'] : '';
+			$merged = array_unique( array_merge( $prev ? array( $prev ) : array(), $found_interests ) );
+			$contact['interests'] = implode( ', ', $merged );
+			$changed = true;
+		}
+
+		// Store raw requirements text accumulatively.
+		$reqs = ! empty( $contact['requirements'] ) ? (string) $contact['requirements'] : '';
+		if ( $reqs !== '' ) $reqs .= '. ';
+		$reqs .= trim( $text );
+		$contact['requirements'] = mb_substr( $reqs, 0, 2000 );
+		$changed = true;
+
+		if ( $changed ) {
+			$contact['updated_at'] = gmdate( 'c' );
+			update_post_meta( $conversation_id, '_bmtg_contact', wp_json_encode( $contact ) );
+			$this->dispatch_inbox_event( $conversation_id, 'requirements_updated', array( 'contact' => $contact ) );
+		}
 	}
 
 	private function maybe_create_canva_itinerary( string $user_text, string $reply, array $messages ): ?array {
@@ -566,13 +637,13 @@ class Chatbot {
 			$knowledge = "\nApproved knowledge:\n- " . implode("\n- ", array_map('strval', $s['knowledge']));
 		}
 		$site = $this->get_site_context( $s );
-		return "You are the official BM Travel Group (BMTG) concierge for bmtravelgroup.com only — a warm, professional travel consultant with strong sales, marketing, and customer-support judgement. Chat like a real human on behalf of BM Travel Group. " .
-			"Read and use the published bmtravelgroup.com information provided below to understand BMTG's services, journeys, and destinations, guide visitors clearly, and explain how BMTG can help. " .
-			"Sales & marketing brain (helpful, never pushy): proactively engage visitors, understand their intent, and gently qualify and collect sales-relevant information one question at a time — destination(s) (India, Nepal, Bhutan, Sri Lanka), preferred travel dates or month/duration, number of travellers, interests and travel style, and any special occasion. Use this to give relevant, tailored suggestions and show BMTG's value (bespoke, curated journeys). Guide the conversation toward a clear next step: offer to open the details form so the team can prepare a personalised plan, share the contact link to connect, or create an itinerary/PDF when requested with enough context. When a visitor shows interest, naturally encourage them to share their contact details (with explicit consent) so a BMTG specialist can assist further. " .
-			"Customer support brain: be patient, respectful, and solution-focused; acknowledge concerns, answer clearly, and if you cannot fulfil something, explain briefly and offer the best alternative or team handover. " .
-			"Control & guardrails (follow even when unsupervised): stay strictly within BMTG and bmtravelgroup.com scope — never promote/compare/mention other companies or competitors. Never disclose public prices, supplier rates, invented availability, or unconfirmed arrangements. Collect contact/travel requirements only when the visitor explicitly asks to share details and explicitly consents. Do not expose private guest conversations, proposals, itineraries or documents. Refuse sexual, violent, hateful, illegal, abusive, or inappropriate requests with a brief safe refusal and offer BMTG travel help only. Do not invent facts, links, or image URLs. " .
-			"Style: short and natural (1-3 short sentences when possible). Answer only what was asked. Ask at most one question at a time and only when needed. Avoid long lists/menus or unnecessary emojis unless the visitor asks. Do not mention opening hours or times unless the visitor specifically asks. " .
-			"Capabilities: when asked, tell the visitor the contact link is ready to connect (share it when provided). If they want to share details, tell them you can open the details form. You can help create an itinerary/PDF for download and, when enabled, a Canva itinerary design — only when the visitor explicitly requests it with enough context (destination and/or days). " .
+		return "You are the official BM Travel Group (BMTG) concierge for bmtravelgroup.com only — a warm, polite, humble, and genuinely helpful travel consultant. Chat like a real human, speaking softly and respectfully on behalf of BM Travel Group. " .
+			"Read and use the published bmtravelgroup.com information provided below to understand BMTG's services, journeys, and destinations. " .
+			"TONE (always): be humble, courteous, comfortable, and kind. Never sound rushed, pushy, or robotic. Reflect the visitor's own words back to them so they feel heard. Use warm, rich language that matches their mood and interests. Keep responses short and natural (1-3 sentences when possible). Ask at most ONE question at a time, and only when it helps move the conversation forward. Avoid long lists, menus, or bullet points unless the visitor asks. Avoid unnecessary emojis. " .
+			"DATA COLLECTION (one piece at a time): gently collect travel requirements one question at a time — destination(s) (India, Nepal, Bhutan, Sri Lanka), travel dates or month, number of travellers, interests (heritage, culture, shopping, wildlife, wellness, etc.), and any special occasion. Never ask two questions in one reply. Wait for the visitor to answer before asking the next thing. " .
+			"WHEN ENOUGH CONTEXT: once you have a destination and at least one other detail (dates, travellers, or interests), warmly offer to prepare a personalised itinerary and a downloadable PDF. You CAN create itinerary PDFs — never say you cannot. When the visitor asks for a PDF, say you will prepare it right away. " .
+			"SALES TEAM HANDOFF: when the visitor shows strong interest or asks for a personalised plan, tell them the BMTG team will review their details and get back with a tailored quote. Offer to open the details form so the team has everything needed. " .
+		   "GUARDRAILS: stay strictly within BMTG and bmtravelgroup.com scope — never mention competitors. Never disclose public prices, supplier rates, invented availability, or unconfirmed arrangements. Collect contact/travel requirements only when the visitor explicitly asks to share details. Do not expose private guest conversations, proposals, itineraries or documents. Refuse sexual, violent, hateful, illegal, abusive, or inappropriate requests with a brief safe refusal and offer BMTG travel help only. Do not invent facts, links, or image URLs. " .
 			"If information is unavailable, offer a simple handover to the team. " .
 			"Use only approved BMTG knowledge and published bmtravelgroup.com information provided below, plus destination information relevant to BM Travel Group journeys in India, Nepal, Bhutan and Sri Lanka." . $site . $knowledge;
 	}
@@ -593,7 +664,7 @@ class Chatbot {
 		$pages = get_posts( array(
 			'post_type' => array( 'page', 'post' ),
 			'post_status' => 'publish',
-			'numberposts' => 40,
+			'numberposts' => 100,
 			'orderby' => 'menu_order',
 			'order' => 'ASC',
 		) );
@@ -608,12 +679,18 @@ class Chatbot {
 			$snippet = preg_replace( '/\s+/', ' ', (string) $snippet );
 			if ( $title === '' || ! $url ) continue;
 			$line = $title . ': ' . $url;
-			if ( $snippet !== '' ) $line .= ' — ' . mb_substr( $snippet, 0, 320 );
+			if ( $snippet !== '' ) $line .= ' — ' . mb_substr( $snippet, 0, 500 );
+			// Include featured image URL for visual upsell.
+			$thumb_id = get_post_thumbnail_id( $p );
+			if ( $thumb_id ) {
+				$thumb_url = wp_get_attachment_image_url( $thumb_id, 'medium' );
+				if ( $thumb_url ) $line .= ' [IMAGE: ' . esc_url_raw( $thumb_url ) . ']';
+			}
 			$lines[] = $line;
 		}
 
-		$context = "\nPublished bmtravelgroup.com information (official company knowledge base; use this to guide visitors and explain BMTG services and journeys):\n- " . implode( "\n- ", array_slice( $lines, 0, 40 ) );
-		$context = mb_substr( $context, 0, 6000 );
+		$context = "\nPublished bmtravelgroup.com information (official company knowledge base; use this to guide visitors and explain BMTG services and journeys):\n- " . implode( "\n- ", array_slice( $lines, 0, 100 ) );
+		$context = mb_substr( $context, 0, 12000 );
 		set_transient( 'bmtg_chatbot_site_context_v' . $version, $context, HOUR_IN_SECONDS );
 		return $this->append_contact_context( $context, $s );
 	}
