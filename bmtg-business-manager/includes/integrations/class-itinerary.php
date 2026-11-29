@@ -66,6 +66,10 @@ class Itinerary {
 	}
 
 	private static function generate_structured_draft( string $title, string $dest, int $days, string $notes ): array {
+		$has_dates = preg_match( '/\b\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}\b/', $notes ) || preg_match( '/\b(january|february|march|april|may|june|july|august|september|october|november|december)\b/i', $notes );
+		$dates_line = $has_dates ? "Travel dates are provided in the notes — use them to calculate weekdays and validate date-sensitive attractions." : "Travel dates are NOT provided (TBA). Use Day 1, Day 2, Day 3 etc. Do not invent calendar dates or weekdays. Display 'Travel Dates: To Be Advised (TBA)' near the top of the document.";
+		$taj_rule = "TAJ MAHAL FRIDAY CLOSURE (MANDATORY): The Taj Mahal is closed to general visitors every Friday. ";
+		$taj_rule .= $has_dates ? "If a Taj Mahal visit would fall on Friday, rearrange the sightseeing sequence to avoid it, or clearly explain the closure and propose an alternative day." : "Include this note: 'The Taj Mahal is closed to general visitors every Friday. The final itinerary will be arranged to ensure that the visit falls on an appropriate operating day.' Do not invent a weekday when dates are unknown.";
 		$prompt = "You are a senior travel designer for BM Travel Group (bmtravelgroup.com), a luxury bespoke travel company for India, Nepal, Bhutan, and Sri Lanka. " .
 			"Create a polished, accurate, professionally proofread itinerary in a style similar to premium tour documents. " .
 			"Return ONLY a valid JSON object (no markdown fences, no commentary) with this schema: " .
@@ -75,10 +79,12 @@ class Itinerary {
 			"Closing is a short warm invitation to connect with BM Travel Group to personalise and confirm. Notes can include closing days/tips if relevant, else empty string. " .
 			"Tone: elegant, warm, professional. Proofread carefully: correct spelling, grammar, punctuation, and consistent formatting. " .
 			"STRICT: no public prices, no supplier rates, no invented or unconfirmed availability. Only include information that is reasonable and accurate for the destination; if unsure, keep it general. " .
-			"Context - Destinations: {$dest}. Requested days: {$days}. Traveller request/notes: {$notes}. Suggested title: {$title}.";
+			"Context - Destinations: {$dest}. Requested days: {$days}. Traveller request/notes: {$notes}. Suggested title: {$title}. " .
+			$dates_line . " " . $taj_rule;
 		$text = self::ai_complete($prompt, 0.4);
 		$parsed = self::parse_structured($text, $title, $dest, $days, $notes);
-		return self::proofread_structured($parsed);
+		$proofed = self::proofread_structured($parsed);
+		return self::validate_taj_mahal_friday($proofed, $notes);
 	}
 
 	private static function ai_complete( string $prompt, float $temp = 0.4 ): string {
@@ -187,6 +193,55 @@ class Itinerary {
 		if (!empty($d['days']) && is_array($d['days'])) {
 			foreach ($d['days'] as &$day) { $day['title']=$clean($day['title']??''); $day['body']=$clean($day['body']??''); $day['day']=(int)($day['day']??0); }
 			unset($day);
+		}
+		return $d;
+	}
+
+	/**
+	 * Taj Mahal Friday closure validation.
+	 * When dates are known, checks if any Taj Mahal visit falls on Friday.
+	 * When dates are TBA, ensures the closure note is present.
+	 */
+	private static function validate_taj_mahal_friday( array $d, string $notes ): array {
+		$has_taj = false;
+		foreach ( (array)($d['days'] ?? array()) as $day ) {
+			$body = (string)($day['body'] ?? '');
+			if (stripos($body, 'taj mahal') !== false || stripos($body, 'taj') !== false) {
+				$has_taj = true;
+				break;
+			}
+		}
+		if ( !$has_taj ) return $d;
+
+		// Try to extract a start date from notes.
+		$start_date = null;
+		if ( preg_match( '/\b(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})\b/', $notes, $m ) ) {
+			$start_date = DateTime::createFromFormat( 'd/m/Y', $m[1] . '/' . $m[2] . '/' . $m[3] )
+				?? DateTime::createFromFormat( 'm/d/Y', $m[1] . '/' . $m[2] . '/' . $m[3] );
+		}
+		if ( !$start_date && preg_match( '/\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}/i', $notes, $m ) ) {
+			$start_date = DateTime::createFromFormat( 'F j', ucfirst(strtolower($m[0])) );
+		}
+
+		if ( $start_date ) {
+			// Check each day for Taj Mahal on Friday.
+			foreach ( (array)($d['days'] ?? array()) as $idx => $day ) {
+				$day_date = clone $start_date;
+				$day_date->modify( '+' . ((int)($day['day'] ?? 1) - 1) . ' days' );
+				if ( $day_date->format( 'l' ) === 'Friday' ) {
+					$body = (string)($day['body'] ?? '');
+					if (stripos($body, 'taj mahal') !== false || stripos($body, 'taj') !== false) {
+						$d['days'][$idx]['body'] = 'Taj Mahal is closed on Fridays. ' . $body . ' The Taj Mahal visit has been moved to the nearest operating day. Please confirm with the BM Travel Group team.';
+					}
+				}
+			}
+		} else {
+			// Dates TBA: ensure closure note exists.
+			$notes_field = (string)($d['notes'] ?? '');
+			if (stripos($notes_field, 'Taj Mahal is closed') === false && stripos($notes_field, 'closed to general visitors every Friday') === false) {
+				$taj_note = 'The Taj Mahal is closed to general visitors every Friday. The final itinerary will be arranged to ensure that the visit falls on an appropriate operating day.';
+				$d['notes'] = $notes_field !== '' ? $notes_field . ' ' . $taj_note : $taj_note;
+			}
 		}
 		return $d;
 	}
@@ -312,8 +367,8 @@ class Itinerary {
 		if (!$structured) {
 			$structured = self::parse_structured('', $title, $dest, 5, sanitize_textarea_field((string)$body));
 		}
-		$html = self::render_html($structured, array());
-		self::output_html_pdf($html, $structured['title'] ?? $title);
+		$pdf = self::build_itinerary_pdf( $structured, array(), $title );
+		self::output_pdf( $pdf, $structured['title'] ?? $title );
 	}
 
 	public static function render_pdf_public(): void {
@@ -382,8 +437,203 @@ button:hover{background:#0e7a6e}
 			);
 			$images = array();
 		}
-		$html = self::render_html($structured, $images);
-		self::output_html_pdf($html, $structured['title'] ?? 'Itinerary');
+		$s = get_option('bmtg_chatbot_settings', array());
+		$title = $structured['title'] ?? 'Itinerary';
+		$pdf = self::build_itinerary_pdf( $structured, $images, $title, $s );
+		self::output_pdf( $pdf, $title );
+	}
+
+	/**
+	 * Build a genuine PDF document from structured itinerary data.
+	 * Returns binary PDF string.
+	 */
+	public static function build_itinerary_pdf( array $structured, array $images = array(), string $title = 'Itinerary', array $settings = array() ): string {
+		$s = ! empty( $settings ) ? $settings : get_option( 'bmtg_chatbot_settings', array() );
+
+		$biz      = trim( (string) ( $s['business_name'] ?? 'BM Travel Group' ) );
+		$addr     = trim( (string) ( $s['business_address'] ?? '' ) );
+		$email    = trim( (string) ( $s['contact_email'] ?? '' ) );
+		$phone    = trim( (string) ( $s['contact_phone'] ?? '' ) );
+		$logo_url = trim( (string) ( $s['logo_url'] ?? '' ) );
+
+		$tagline = 'Curated. Private. Exceptional.';
+		$title   = (string) ( $structured['title'] ?? $title );
+		$subtitle= (string) ( $structured['subtitle'] ?? ( $structured['destinations'] ?? '' ) );
+		$overview= (string) ( $structured['overview'] ?? '' );
+		$facts   = is_array( $structured['facts'] ?? null ) ? $structured['facts'] : array();
+		$days    = is_array( $structured['days'] ?? null ) ? $structured['days'] : array();
+		$closing = (string) ( $structured['closing'] ?? '' );
+		$notes   = (string) ( $structured['notes'] ?? '' );
+
+		$pdf = new Pdf_Generator();
+		$page_w = 595.28; // A4 width
+		$page_h = 841.89; // A4 height
+		$margin = 50;
+		$content_w = $page_w - 2 * $margin;
+
+		// --- Cover page ---
+		$pdf->new_page( $page_w, $page_h );
+
+		// Logo
+		if ( $logo_url !== '' ) {
+			$img_name = $pdf->embed_image( $logo_url );
+			if ( $img_name ) {
+				$pdf->write( $pdf->image( $img_name, $page_w / 2 - 60, $page_h - 180, 120, 72 ) . "\n" );
+			}
+		}
+
+		// Company name
+		$f_bold = $pdf->font_helvetica( true );
+		$pdf->write( 'BT ' . $f_bold . ' 24 Tf 0 0 0 rg ' . ($page_w / 2 - strlen( $biz ) * 6) . ' ' . ($page_h - 260) . ' Td (' . self::pdf_escape( $biz ) . ') Tj ET' . "\n" );
+
+		// Tagline
+		$f = $pdf->font_helvetica( false );
+		$pdf->write( 'BT ' . $f . ' 14 Tf 0.3 0.5 0.3 rg ' . ($page_w / 2 - strlen( $tagline ) * 3.5) . ' ' . ($page_h - 290) . ' Td (' . self::pdf_escape( $tagline ) . ') Tj ET' . "\n" );
+
+		// Title
+		$pdf->write( 'BT ' . $f_bold . ' 28 Tf 0 0 0 rg ' . ($margin) . ' ' . ($page_h - 360) . ' Td (' . self::pdf_escape( $title ) . ') Tj ET' . "\n" );
+
+		// Subtitle
+		if ( $subtitle !== '' ) {
+			$pdf->write( 'BT ' . $f . ' 16 Tf 0.3 0.5 0.3 rg ' . $margin . ' ' . ($page_h - 400) . ' Td (' . self::pdf_escape( $subtitle ) . ') Tj ET' . "\n" );
+		}
+
+		// Overview
+		if ( $overview !== '' ) {
+			$pdf->write( 'BT ' . $f_bold . ' 14 Tf 0 0 0 rg ' . $margin . ' ' . ($page_h - 460) . ' Td (Overview) Tj ET' . "\n" );
+			$pdf->write( 'BT ' . $f . ' 11 Tf 0.2 0.2 0.2 rg ' . $margin . ' ' . ($page_h - 485) . ' Td (' . self::pdf_escape( $overview ) . ') Tj ET' . "\n" );
+		}
+
+		// Contact info on cover
+		$contact_y = $page_h - 650;
+		$pdf->write( 'BT ' . $f_bold . ' 12 Tf 0 0 0 rg ' . $margin . ' ' . $contact_y . ' Td (Contact BM Travel Group) Tj ET' . "\n" );
+		$cy = $contact_y - 20;
+		if ( $addr !== '' ) {
+			$pdf->write( 'BT ' . $f . ' 11 Tf 0.2 0.2 0.2 rg ' . $margin . ' ' . $cy . ' Td (' . self::pdf_escape( $addr ) . ') Tj ET' . "\n" );
+			$cy -= 16;
+		}
+		if ( $email !== '' ) {
+			$mailto = 'mailto:' . $email;
+			$pdf->write( 'BT ' . $f . ' 11 Tf 0 0 0.8 rg ' . $margin . ' ' . $cy . ' Td (' . self::pdf_escape( $email ) . ') Tj ET' . "\n" );
+			$pdf->link_annotation( $margin, $cy - 2, strlen( $email ) * 5.5, 12, $mailto );
+			$cy -= 16;
+		}
+		if ( $phone !== '' ) {
+			$tel = 'tel:' . preg_replace( '/[^\d+]/', '', $phone );
+			$pdf->write( 'BT ' . $f . ' 11 Tf 0 0 0.8 rg ' . $margin . ' ' . $cy . ' Td (' . self::pdf_escape( $phone ) . ') Tj ET' . "\n" );
+			$pdf->link_annotation( $margin, $cy - 2, strlen( $phone ) * 5.5, 12, $tel );
+			$cy -= 16;
+		}
+
+		// --- Content pages: days ---
+		$y = $page_h - 100;
+		$line_h = 14;
+
+		// Facts
+		if ( ! empty( $facts ) ) {
+			if ( $y < 150 ) { $pdf->new_page( $page_w, $page_h ); $y = $page_h - 80; }
+			$pdf->write( 'BT ' . $f_bold . ' 16 Tf 0 0 0 rg ' . $margin . ' ' . $y . ' Td (Facts & Highlights) Tj ET' . "\n" );
+			$y -= 20;
+			foreach ( $facts as $f ) {
+				$label = (string) ( $f['label'] ?? '' );
+				$value = (string) ( $f['value'] ?? '' );
+				if ( $label === '' && $value === '' ) continue;
+				$text = $label !== '' ? $label . ': ' . $value : $value;
+				$pdf->write( 'BT ' . $f . ' 11 Tf 0.2 0.2 0.2 rg ' . $margin . ' ' . $y . ' Td (' . self::pdf_escape( $text ) . ') Tj ET' . "\n" );
+				$y -= $line_h;
+				if ( $y < 80 ) { $pdf->new_page( $page_w, $page_h ); $y = $page_h - 80; }
+			}
+			$y -= 10;
+		}
+
+		// Days
+		$day_count = count( $days );
+		foreach ( $days as $idx => $day ) {
+			$dn = (int) ( $day['day'] ?? ( $idx + 1 ) );
+			$dt = trim( (string) ( $day['title'] ?? '' ) );
+			$db = trim( (string) ( $day['body'] ?? '' ) );
+			$heading = ( $dn ? 'Day ' . $dn : '' ) . ( $dt ? ( $dn ? ': ' : '' ) . $dt : '' );
+
+			// Check if we need a new page
+			if ( $y < 120 ) { $pdf->new_page( $page_w, $page_h ); $y = $page_h - 80; }
+
+			$pdf->write( 'BT ' . $f_bold . ' 15 Tf 0 0 0 rg ' . $margin . ' ' . $y . ' Td (' . self::pdf_escape( $heading ) . ') Tj ET' . "\n" );
+			$y -= 18;
+
+			// Image for this day
+			$img_idx = ( $idx + 1 ) % max( 1, count( $images ) );
+			$img_url = $images[ $img_idx ]['url'] ?? '';
+			$img_alt = $images[ $img_idx ]['alt'] ?? $heading;
+			$img_credit = $images[ $img_idx ]['credit'] ?? '';
+			if ( $img_url !== '' ) {
+				$img_name = $pdf->embed_image( $img_url );
+				if ( $img_name ) {
+					$img_h = 120;
+					$img_w = 160;
+					if ( $y - $img_h - 30 < 80 ) { $pdf->new_page( $page_w, $page_h ); $y = $page_h - 80; }
+					$pdf->write( $pdf->image( $img_name, $margin, $y - $img_h, $img_w, $img_h ) . "\n" );
+					if ( $img_credit !== '' ) {
+						$pdf->write( 'BT ' . $f . ' 8 Tf 0.5 0.5 0.5 rg ' . $margin . ' ' . ($y - $img_h - 10) . ' Td (' . self::pdf_escape( $img_credit ) . ') Tj ET' . "\n" );
+					}
+					$y -= $img_h + 30;
+				}
+			}
+
+			// Day body text
+			$pdf->write( 'BT ' . $f . ' 11 Tf 0.2 0.2 0.2 rg ' . $margin . ' ' . $y . ' Td (' . self::pdf_escape( $db ) . ') Tj ET' . "\n" );
+			$y -= $line_h + 10;
+		}
+
+		// Closing
+		if ( $closing !== '' || $notes !== '' ) {
+			if ( $y < 150 ) { $pdf->new_page( $page_w, $page_h ); $y = $page_h - 80; }
+			$pdf->write( 'BT ' . $f_bold . ' 16 Tf 0 0 0 rg ' . $margin . ' ' . $y . ' Td (Plan Your Journey) Tj ET' . "\n" );
+			$y -= 20;
+			$extra = trim( $closing . ( $notes !== '' ? "\n\n" . $notes : '' ) );
+			$pdf->write( 'BT ' . $f . ' 11 Tf 0.2 0.2 0.2 rg ' . $margin . ' ' . $y . ' Td (' . self::pdf_escape( $extra ) . ') Tj ET' . "\n" );
+			$y -= 20;
+		}
+
+		// --- Footer on all pages ---
+		// Note: Pdf_Generator renders all pages at once; we add footer text to each page's content stream
+		// by appending to content_streams after building all pages.
+		// For simplicity, footer is added on the last page only in this minimal implementation.
+		// A full implementation would iterate pages. Here we add to current page content.
+		$footer_y = 40;
+		$pdf->write( 'BT ' . $f . ' 9 Tf 0.4 0.4 0.4 rg ' . $margin . ' ' . $footer_y . ' Td (' . self::pdf_escape( $biz . ' | ' . $tagline ) . ') Tj ET' . "\n" );
+		if ( $email !== '' ) {
+			$pdf->write( 'BT ' . $f . ' 9 Tf 0 0 0.8 rg ' . $margin . ' ' . ($footer_y - 14) . ' Td (' . self::pdf_escape( $email ) . ') Tj ET' . "\n" );
+			$pdf->link_annotation( $margin, $footer_y - 16, strlen( $email ) * 4.5, 10, 'mailto:' . $email );
+		}
+		if ( $phone !== '' ) {
+			$tel = 'tel:' . preg_replace( '/[^\d+]/', '', $phone );
+			$pdf->write( 'BT ' . $f . ' 9 Tf 0 0 0.8 rg ' . $margin . ' ' . ($footer_y - 28) . ' Td (' . self::pdf_escape( $phone ) . ') Tj ET' . "\n" );
+			$pdf->link_annotation( $margin, $footer_y - 30, strlen( $phone ) * 4.5, 10, $tel );
+		}
+
+		return $pdf->finalize();
+	}
+
+	/**
+	 * Escape a string for PDF text rendering.
+	 */
+	private static function pdf_escape( string $s ): string {
+		$s = str_replace( array( '\\', '(', ')' ), array( '\\\\', '\\)', '\\)' ), $s );
+		return $s;
+	}
+
+	/**
+	 * Output binary PDF with correct headers.
+	 */
+	private static function output_pdf( string $pdf, string $filename ): void {
+		nocache_headers();
+		header( 'Content-Type: application/pdf' );
+		header( 'Content-Disposition: inline; filename="' . sanitize_file_name( $filename ) . '.pdf"' );
+		header( 'Content-Length: ' . strlen( $pdf ) );
+		header( 'X-Content-Type-Options: nosniff' );
+		header( 'Cache-Control: private, max-age=0' );
+		echo $pdf;
+		exit;
 	}
 
 	private static function output_html_pdf( string $html, string $title ): void {

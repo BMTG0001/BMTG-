@@ -106,6 +106,34 @@
 
     let session=null, busy=false, started=false;
 
+    function restoreSession(){
+      try{
+        const raw=localStorage.getItem('bmtg_chat_session');
+        if(raw){
+          const d=JSON.parse(raw);
+          if(d.session_id && d.session_token){
+            session={session_id:d.session_id,session_token:d.session_token};
+            return true;
+          }
+        }
+      }catch(e){}
+      return false;
+    }
+    function saveSession(){
+      try{
+        if(session){
+          localStorage.setItem('bmtg_chat_session', JSON.stringify({session_id:session.session_id,session_token:session.session_token}));
+        }
+      }catch(e){}
+    }
+    async function fetchHistory(){
+      try{
+        const d=await api('/message',{message:'__history__'});
+        // The message endpoint won't return history this way; history is rendered server-side or fetched separately.
+        // For now, session restoration is handled by reusing the same session_id/token.
+      }catch(e){}
+    }
+
     function wantsLeadForm(text){
       const t=String(text||'').toLowerCase();
       return /(\bshare\b.*\b(detail|info|contact|number|email|phone)\b|\bcontact\s*(me|you|team|form|details?)\b|\bmy\s*(details?|number|email|phone|contact)\b|\blead\s*form\b|\bcallback\b|\bcall\s*me\b|\breach\s*me\b|\bsend\s*(my\s*)?details\b|\bget\s*in\s*touch\b)/i.test(t);
@@ -161,8 +189,10 @@
     }
     async function ensureSession(){
       if(session) return session;
+      if(restoreSession()) return session;
       const d=await api('/session',{});
       session={session_id:d.session_id,session_token:d.session_token};
+      saveSession();
       addMsg('assistant', BMTGChatbot.greeting || 'Welcome to **BM Travel Group**.\n\nHow can I help you plan your journey?');
       if(!started){ started=true; renderQuick(); }
       return session;

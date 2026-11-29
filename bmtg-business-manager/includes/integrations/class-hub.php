@@ -162,6 +162,7 @@ class Hub {
 	public function credential_store(): Credential_Store { return $this->credential_store; }
 	public function token_store(): Token_Store { return $this->token_store; }
 	public function manager(): Manager { return $this->manager; }
+	public function http(): Http_Client { return $this->http_client; }
 	public function health(): Health { return $this->health; }
 	public function audit(): Audit { return $this->audit; }
 	public function key_rotation(): Key_Rotation { return $this->key_rotation; }

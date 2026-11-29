@@ -22,14 +22,17 @@ class Activator {
 			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', Health::CRON_HOOK );
 		}
 		// Content scheduler tick (every 5 minutes).
-		if ( class_exists( '\\BMTG\\Integrations\\Content_Scheduler' ) && ! wp_next_scheduled( \\BMTG\\Integrations\\Content_Scheduler::CRON_HOOK ) ) {
-			wp_schedule_event( time() + ( 5 * MINUTE_IN_SECONDS ), '5min', \\BMTG\\Integrations\\Content_Scheduler::CRON_HOOK );
+		if ( class_exists( 'BMTG\\Integrations\\Content_Scheduler' ) && ! wp_next_scheduled( Content_Scheduler::CRON_HOOK ) ) {
+			wp_schedule_event( time() + ( 5 * MINUTE_IN_SECONDS ), '5min', Content_Scheduler::CRON_HOOK );
 		}
 		// Key rotation background batch hook - no schedule by default.
 	}
 
 	public static function deactivate(): void {
 		wp_clear_scheduled_hook( Health::CRON_HOOK );
+		if ( class_exists( 'BMTG\\Integrations\\Content_Scheduler' ) ) {
+			wp_clear_scheduled_hook( Content_Scheduler::CRON_HOOK );
+		}
 		// Data preserved on deactivation per blueprint.
 	}
 

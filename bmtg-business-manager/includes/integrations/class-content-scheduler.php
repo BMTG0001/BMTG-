@@ -21,11 +21,20 @@ class Content_Scheduler {
 	}
 
 	public static function register_hooks(): void {
+		add_filter( 'cron_schedules', array( __CLASS__, 'add_five_minute_schedule' ) );
 		add_action( self::CRON_HOOK, array( __CLASS__, 'run_tick' ) );
 		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
 			// Run every 5 minutes; missed jobs run on next tick once.
 			wp_schedule_event( time() + ( 5 * MINUTE_IN_SECONDS ), '5min', self::CRON_HOOK );
 		}
+	}
+
+	public static function add_five_minute_schedule( array $schedules ): array {
+		$schedules['5min'] = array(
+			'interval' => 5 * MINUTE_IN_SECONDS,
+			'display'  => __( 'Every 5 minutes', 'bmtg-business-manager' ),
+		);
+		return $schedules;
 	}
 
 	public static function run_tick(): void {
