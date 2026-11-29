@@ -68,8 +68,6 @@ class Chatbot_Admin {
 		$out['handover_message'] = sanitize_textarea_field( $input['handover_message'] ?? $defaults['handover_message'] );
 		$out['model_groq'] = sanitize_text_field( $input['model_groq'] ?? $defaults['model_groq'] );
 		$out['model_openrouter'] = sanitize_text_field( $input['model_openrouter'] ?? $defaults['model_openrouter'] );
-		$out['whatsapp_number'] = preg_replace( '/\D+/', '', sanitize_text_field( $input['whatsapp_number'] ?? '' ) );
-		$out['whatsapp_prefill'] = sanitize_textarea_field( $input['whatsapp_prefill'] ?? $defaults['whatsapp_prefill'] );
 		$out['business_name'] = sanitize_text_field( $input['business_name'] ?? $defaults['business_name'] );
 		$out['business_address'] = sanitize_textarea_field( $input['business_address'] ?? '' );
 		$out['contact_email'] = sanitize_email( $input['contact_email'] ?? '' );
@@ -145,7 +143,6 @@ class Chatbot_Admin {
 		<div class="wrap">
 			<h1>BMTG Public Website Chatbot</h1>
 			<p>Floating, BMTG-branded chatbot for public pages. Uses Groq (primary) and OpenRouter (fallback) via <a href="<?php echo esc_url( admin_url('admin.php?page=bmtg-integrations') ); ?>">Integrations Hub</a>. It answers on behalf of <strong>BM Travel Group (bmtravelgroup.com) only</strong> using published website/contact knowledge and does not promote other companies. Public context is isolated from Private Collection/guest data.</p>
-			<p><strong>Meta webhooks (auto-answer):</strong> configure the <em>Meta (Facebook / WhatsApp)</em> connector in Integrations Hub, then set webhook callback URLs to <code><?php echo esc_html( rest_url('bmtg/v1/chatbot/webhook/facebook') ); ?></code> (Messenger) and <code><?php echo esc_html( rest_url('bmtg/v1/chatbot/webhook/whatsapp') ); ?></code> (WhatsApp Cloud) with the matching verify tokens.</p>
 			<form method="post" action="options.php">
 				<?php settings_fields( 'bmtg_chatbot_group' ); ?>
 
@@ -192,10 +189,8 @@ class Chatbot_Admin {
 					<tr><th scope="row">Button radius (px)</th><td><input type="number" step="1" min="0" max="30" name="<?php echo esc_attr($opt); ?>[ui_button_radius]" value="<?php echo esc_attr($s['ui_button_radius']); ?>"></td></tr>
 				</table>
 
-				<h2 class="title">Contact &amp; WhatsApp</h2>
+				<h2 class="title">Contact</h2>
 				<table class="form-table" role="presentation">
-					<tr><th scope="row">WhatsApp Business number</th><td><input type="text" class="regular-text" name="<?php echo esc_attr($opt); ?>[whatsapp_number]" value="<?php echo esc_attr($s['whatsapp_number'] ?? ''); ?>" placeholder="e.g. 919876543210"><p class="description">International format, digits only. Enables "Continue on WhatsApp" and [bmtg_whatsapp] shortcode.</p></td></tr>
-					<tr><th scope="row">WhatsApp prefilled message</th><td><textarea name="<?php echo esc_attr($opt); ?>[whatsapp_prefill]" rows="2" class="large-text"><?php echo esc_textarea($s['whatsapp_prefill'] ?? ''); ?></textarea></td></tr>
 					<tr><th scope="row">Business name</th><td><input type="text" class="regular-text" name="<?php echo esc_attr($opt); ?>[business_name]" value="<?php echo esc_attr($s['business_name'] ?? ''); ?>"></td></tr>
 					<tr><th scope="row">Contact email</th><td><input type="email" class="regular-text" name="<?php echo esc_attr($opt); ?>[contact_email]" value="<?php echo esc_attr($s['contact_email'] ?? ''); ?>"><p class="description">Shared with the chatbot so it can provide contact details to visitors.</p></td></tr>
 					<tr><th scope="row">Lead alert email (notifications)</th><td><input type="email" class="regular-text" name="<?php echo esc_attr($opt); ?>[lead_notify_email]" value="<?php echo esc_attr($s['lead_notify_email'] ?? ''); ?>" placeholder="e.g. travelintoindia@gmail.com"><p class="description">Receives an email when a chat lead/details form is submitted. Leave blank to use Contact email (or site admin email). Uses WordPress mail delivery (wp_mail) configured on your site.</p></td></tr>

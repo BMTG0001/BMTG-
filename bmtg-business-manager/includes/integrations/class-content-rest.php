@@ -20,7 +20,7 @@ class Content_Rest {
 	private Audit $audit;
 
 	/** Allowed channels. */
-	public const CHANNELS = array( 'wordpress', 'facebook', 'instagram', 'google_business' );
+	public const CHANNELS = array( 'wordpress' );
 
 	/** Valid content statuses. */
 	public const STATUSES = array( 'draft', 'pending_approval', 'approved', 'scheduled', 'publishing', 'published', 'failed', 'rejected', 'cancelled' );

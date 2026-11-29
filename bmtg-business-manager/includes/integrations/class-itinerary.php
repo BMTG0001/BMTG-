@@ -467,7 +467,6 @@ class Itinerary {
 		$addr = (string)($s['business_address'] ?? '');
 		$email = (string)($s['contact_email'] ?? '');
 		$phone = (string)($s['contact_phone'] ?? '');
-		$wa_num = preg_replace('/\D+/', '', (string)($s['whatsapp_number'] ?? ''));
 		$e = function($v){ return esc_html((string)$v); };
 		$ep = function($v){ return nl2br(esc_html((string)$v)); };
 		$eu = function($v){ return esc_url((string)$v); };
@@ -486,7 +485,6 @@ class Itinerary {
 		if ($addr) $contact[] = $e(preg_replace('/\s+/',' ',$addr));
 		if ($email) $contact[] = $e($email);
 		if ($phone) $contact[] = $e($phone);
-		if ($wa_num) $contact[] = 'WhatsApp: +' . $e($wa_num);
 		$contact_html = implode(' | ', $contact);
 
 		$facts_html = '';
@@ -532,8 +530,6 @@ class Itinerary {
 		$addr = (string)($s['business_address'] ?? '');
 		$email = (string)($s['contact_email'] ?? '');
 		$phone = (string)($s['contact_phone'] ?? '');
-		$wa_num = preg_replace('/\D+/', '', (string)($s['whatsapp_number'] ?? ''));
-		$wa_link = $wa_num !== '' ? ('https://wa.me/' . rawurlencode($wa_num)) : '';
 		$logo = (string)($s['logo_url'] ?? '');
 
 		$title = (string)($structured['title'] ?? 'Bespoke Journey');
@@ -558,7 +554,6 @@ class Itinerary {
 		if ($addr !== '') $contact_bits[] = '<span>'.$e(preg_replace('/\s+/', ' ', $addr)).'</span>';
 		if ($email !== '') $contact_bits[] = '<a href="mailto:'.$eu($email).'">'.$e($email).'</a>';
 		if ($phone !== '') { $tel = preg_replace('/[^\d+]/', '', $phone); $contact_bits[] = '<a href="tel:'.$e($tel).'">'.$e($phone).'</a>'; }
-		if ($wa_link !== '') $contact_bits[] = '<a href="'.$eu($wa_link).'" target="_blank" rel="noopener">WhatsApp</a>';
 		$contact_html = implode(' <span class="sep">|</span> ', $contact_bits);
 		if ($contact_html === '') $contact_html = '<span>bmtravelgroup.com</span>';
 

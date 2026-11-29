@@ -7,12 +7,11 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 /**
  * Unified reply engine (Section 3.8).
- * Normalizes inbound from website chat, Messenger, Instagram DM, WhatsApp Cloud, GBP Q&A
- * into {channel, thread_id, contact_id, text, media, received_at}.
- * One reply engine, one CRM link, one handover flow; only the send adapter differs.
+ * Normalizes inbound from website chat into a common shape.
+ * One reply engine, one CRM link, one handover flow.
  */
 class Unified_Reply {
-	public const CHANNELS = array( 'website', 'facebook', 'instagram', 'whatsapp', 'google_business' );
+	public const CHANNELS = array( 'website' );
 	public const OPTION_KEY = 'bmtg_unified_reply_settings';
 
 	public function defaults(): array {
@@ -48,9 +47,7 @@ class Unified_Reply {
 	}
 
 	/**
-	 * Check if we're within the channel's messaging window.
-	 * WhatsApp: 24h from last customer message. Outside: templates only.
-	 * Messenger/Instagram: similar 24h window.
+	 * Check if we're within the messaging window.
 	 * Website: always open.
 	 * @return array{in_window:bool,reason:string}
 	 */
@@ -58,36 +55,7 @@ class Unified_Reply {
 		if ( $channel === 'website' ) {
 			return array( 'in_window' => true, 'reason' => 'website_always_open' );
 		}
-		// For Meta channels, check last customer-initiated message within 24h.
-		// Look at conversation messages for last user role.
-		$conv_id = $this->find_conversation_by_thread( $channel, $thread_id );
-		if ( $conv_id === null ) {
-			return array( 'in_window' => false, 'reason' => 'no_conversation_found' );
-		}
-		$messages = json_decode( (string) get_post_meta( $conv_id, '_bmtg_messages', true ), true );
-		if ( ! is_array( $messages ) || empty( $messages ) ) {
-			return array( 'in_window' => false, 'reason' => 'no_messages' );
-		}
-		// Find most recent user message.
-		$last_user_at = null;
-		foreach ( array_reverse( $messages ) as $m ) {
-			if ( ( $m['role'] ?? '' ) === 'user' ) {
-				$last_user_at = $m['at'] ?? null;
-				break;
-			}
-		}
-		if ( $last_user_at === null ) {
-			return array( 'in_window' => false, 'reason' => 'no_user_message' );
-		}
-		$last_ts = strtotime( $last_user_at );
-		if ( $last_ts === false ) {
-			return array( 'in_window' => false, 'reason' => 'invalid_timestamp' );
-		}
-		$window_seconds = 24 * HOUR_IN_SECONDS;
-		if ( ( time() - $last_ts ) <= $window_seconds ) {
-			return array( 'in_window' => true, 'reason' => 'within_24h_window' );
-		}
-		return array( 'in_window' => false, 'reason' => 'outside_24h_window' );
+		return array( 'in_window' => false, 'reason' => 'unsupported_channel' );
 	}
 
 	/**
@@ -126,12 +94,7 @@ class Unified_Reply {
 			return array( 'use_bot' => true, 'use_human' => true, 'flag_needs_human' => false, 'holding' => false, 'reason' => 'bot_and_human_available' );
 		}
 		if ( $window['in_window'] && ! $staff['available'] ) {
-			// Bot replies, flag needs human.
 			return array( 'use_bot' => true, 'use_human' => false, 'flag_needs_human' => true, 'holding' => false, 'reason' => 'bot_only_no_human' );
-		}
-		if ( ! $window['in_window'] ) {
-			// Outside window: templates only or hold.
-			return array( 'use_bot' => false, 'use_human' => false, 'flag_needs_human' => true, 'holding' => true, 'reason' => 'outside_window_hold' );
 		}
 		return array( 'use_bot' => true, 'use_human' => false, 'flag_needs_human' => true, 'holding' => false, 'reason' => 'fallback_bot' );
 	}
@@ -147,8 +110,7 @@ class Unified_Reply {
 	 * Find conversation post ID by channel + thread/sender ID.
 	 */
 	private function find_conversation_by_thread( string $channel, string $thread_id ): ?int {
-		$key = '_bmtg_' . sanitize_key( $channel ) . '_sender';
-		if ( $key === '_bmtg_sender' ) $key = '_bmtg_website_sender';
+		$key = '_bmtg_website_sender';
 		$q = new \WP_Query( array(
 			'post_type' => 'bmtg_chat_conv',
 			'post_status' => 'private',

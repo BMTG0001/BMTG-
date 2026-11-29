@@ -8,8 +8,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 use BMTG\Integrations\Content_Migrations;
 
 /**
- * Publish jobs: creation, idempotency, ordered publishing (WordPress first, then social),
- * retry with exponential backoff, kill switch support. (Section 3.3, 3.4)
+ * Publish jobs: creation, idempotency, ordered publishing, retry with
+ * exponential backoff, kill switch support. (Section 3.3, 3.4)
  */
 class Content_Publisher {
 	private Registry $registry;
@@ -141,7 +141,7 @@ class Content_Publisher {
 	}
 
 	/**
-	 * Publish a single job. Order: WordPress post first (capture permalink), then social.
+	 * Publish a single job.
 	 * Idempotent: if external_id already set, skip.
 	 * Retry with exponential backoff on transient errors; permanent errors fail immediately.
 	 */
@@ -176,58 +176,28 @@ class Content_Publisher {
 			$payload = array();
 		}
 
-		// --- Step A: WordPress post first (for blog type) ---
-		$wp_post_id = null;
-		$permalink = '';
-		if ( $channel === 'wordpress' && $row['type'] === 'blog' ) {
-			$res = $this->create_wp_post( $content_id, $row, $payload );
-			if ( ! empty( $res['error'] ) ) {
-				// Transient? retry. Permanent? fail.
-				$retry = $this->is_transient_error( $res['error'] );
-				$this->record_attempt( $job_id, $retry, $res['error'] );
-				return $retry;
-			}
-			$wp_post_id = $res['post_id'] ?? null;
-			$permalink = $res['permalink'] ?? '';
-			// Update content row with wp_post_id and mark published.
-			$wpdb->update(
-				$content_table,
-				array( 'wp_post_id' => (int) $wp_post_id, 'status' => 'published', 'updated_at' => current_time( 'mysql', true ) ),
-				array( 'id' => $content_id ),
-				array( '%d', '%s', '%s' ),
-				array( '%d' )
-			);
-			$this->update_job_success( $job_id, $wp_post_id );
-			$this->audit->log( 'publish', 'wordpress_post', (string) $content_id, 'ok', 'post_id:' . $wp_post_id );
-		} elseif ( $channel === 'wordpress' ) {
-			// Social-type content: just mark the WP-side as done (no post).
-			$this->update_job_success( $job_id, 'social_' . $channel );
-		}
-
-		// --- Step B: Social channels (after WP post has permalink) ---
 		if ( $channel !== 'wordpress' ) {
-			// Wait: social channels need the WP permalink. If WP post not yet created, create it first.
-			if ( $wp_post_id === null ) {
-				$wp_res = $this->create_wp_post( $content_id, $row, $payload );
-				if ( ! empty( $wp_res['error'] ) ) {
-					$retry = $this->is_transient_error( $wp_res['error'] );
-					$this->record_attempt( $job_id, $retry, $wp_res['error'] );
-					return $retry;
-				}
-				$wp_post_id = $wp_res['post_id'] ?? null;
-				$permalink = $wp_res['permalink'] ?? '';
-			}
-
-			$social_result = $this->publish_social( $channel, $payload, $permalink, $content_id );
-			if ( ! empty( $social_result['error'] ) ) {
-				$retry = $this->is_transient_error( $social_result['error'] );
-				$this->record_attempt( $job_id, $retry, $social_result['error'] );
-				return $retry;
-			}
-			$external_id = $social_result['external_id'] ?? '';
-			$this->update_job_success( $job_id, $external_id );
-			$this->audit->log( 'publish', 'social_' . $channel, (string) $content_id, 'ok', 'external_id:' . $external_id );
+			return $this->fail_job( $job_id, 'unsupported_channel', $job );
 		}
+
+		// --- WordPress post creation ---
+		$res = $this->create_wp_post( $content_id, $row, $payload );
+		if ( ! empty( $res['error'] ) ) {
+			$retry = $this->is_transient_error( $res['error'] );
+			$this->record_attempt( $job_id, $retry, $res['error'] );
+			return $retry;
+		}
+		$wp_post_id = $res['post_id'] ?? null;
+		// Update content row with wp_post_id and mark published.
+		$wpdb->update(
+			$content_table,
+			array( 'wp_post_id' => (int) $wp_post_id, 'status' => 'published', 'updated_at' => current_time( 'mysql', true ) ),
+			array( 'id' => $content_id ),
+			array( '%d', '%s', '%s' ),
+			array( '%d' )
+		);
+		$this->update_job_success( $job_id, (string) $wp_post_id );
+		$this->audit->log( 'publish', 'wordpress_post', (string) $content_id, 'ok', 'post_id:' . $wp_post_id );
 
 		return true;
 	}
@@ -259,121 +229,6 @@ class Content_Publisher {
 
 		$permalink = get_permalink( $post_id );
 		return array( 'post_id' => (int) $post_id, 'permalink' => $permalink );
-	}
-
-	/* ------------------------------------------------------------------ */
-	/* Social publishing                                                  */
-	/* ------------------------------------------------------------------ */
-
-	private function publish_social( string $channel, array $payload, string $permalink, int $content_id ): array {
-		$social = $payload['social'] ?? array();
-		$variant = $social[ $channel ] ?? null;
-		if ( $variant === null ) {
-			return array( 'error' => 'No social variant for channel.' );
-		}
-		$text = $variant['text'] ?? '';
-		// Inject permalink if not already present.
-		if ( $permalink !== '' && stripos( $text, $permalink ) === false ) {
-			$text = trim( $text . ' ' . $permalink );
-		}
-		$image = $variant['image'] ?? null;
-
-		switch ( $channel ) {
-			case 'facebook':
-				return $this->publish_facebook( $text, $image );
-			case 'instagram':
-				return $this->publish_instagram( $text, $image );
-			case 'google_business':
-				return $this->publish_gbp( $text, $image );
-			default:
-				return array( 'error' => 'Unknown channel.' );
-		}
-	}
-
-	private function publish_facebook( string $text, ?array $image ): array {
-		$token = (string) $this->credential_store->get_plaintext( 'meta', 'page_access_token', 'live' );
-		if ( $token === '' ) {
-			return array( 'error' => 'Facebook page access token not configured.' );
-		}
-		// We need the page ID; try meta connector page_id field.
-		$page_id = (string) $this->credential_store->get_plaintext( 'meta', 'page_id', 'live' );
-		if ( $page_id === '' ) {
-			return array( 'error' => 'Facebook Page ID not configured.' );
-		}
-		$args = array(
-			'headers' => array( 'Content-Type' => 'application/json' ),
-			'body' => wp_json_encode( array(
-				'message' => mb_substr( $text, 0, 2000 ),
-				'link'    => '',
-				'published' => true,
-			) ),
-			'timeout' => 20,
-			'retries' => 1,
-		);
-		if ( $image && ! empty( $image['url'] ) ) {
-			$args['body'] = wp_json_encode( array(
-				'message' => mb_substr( $text, 0, 2000 ),
-				'picture' => $image['url'],
-				'published' => true,
-			) );
-		}
-		$result = $this->http->request( 'POST', add_query_arg( 'access_token', $token, 'https://graph.facebook.com/v27.0/' . $page_id . '/feed' ), $args );
-		if ( $result['status'] >= 200 && $result['status'] < 300 ) {
-			$id = ( is_array( $result['body'] ) && ! empty( $result['body']['id'] ) ) ? (string) $result['body']['id'] : '';
-			return array( 'external_id' => $id );
-		}
-		return array( 'error' => 'Facebook publish failed: ' . $this->http->sanitize_provider_message( $result['error'] ?? 'http_' . $result['status'] ) );
-	}
-
-	private function publish_instagram( string $text, ?array $image ): array {
-		$token = (string) $this->credential_store->get_plaintext( 'meta', 'instagram_access_token', 'live' );
-		$ig_user_id = (string) $this->credential_store->get_plaintext( 'meta', 'instagram_user_id', 'live' );
-		if ( $token === '' || $ig_user_id === '' ) {
-			return array( 'error' => 'Instagram credentials not configured.' );
-		}
-		if ( $image === null || empty( $image['url'] ) ) {
-			return array( 'error' => 'Instagram requires an image URL.' );
-		}
-		// Step 1: create media container.
-		$create = $this->http->request( 'POST', 'https://graph.facebook.com/v27.0/' . $ig_user_id . '/media', array(
-			'headers' => array( 'Content-Type' => 'application/json' ),
-			'body' => wp_json_encode( array(
-				'image_url' => $image['url'],
-				'caption'   => mb_substr( $text, 0, 2200 ),
-				'access_token' => $token,
-			) ),
-			'timeout' => 20,
-			'retries' => 1,
-		) );
-		if ( $create['status'] < 200 || $create['status'] >= 300 ) {
-			return array( 'error' => 'Instagram container failed: ' . $this->http->sanitize_provider_message( $create['error'] ?? 'http_' . $create['status'] ) );
-		}
-		$creation_id = ( is_array( $create['body'] ) && ! empty( $create['body']['id'] ) ) ? (string) $create['body']['id'] : '';
-		if ( $creation_id === '' ) {
-			return array( 'error' => 'Instagram container ID missing.' );
-		}
-		// Step 2: publish container.
-		$publish = $this->http->request( 'POST', 'https://graph.facebook.com/v27.0/' . $ig_user_id . '/media_publish', array(
-			'headers' => array( 'Content-Type' => 'application/json' ),
-			'body' => wp_json_encode( array(
-				'creation_id' => $creation_id,
-				'access_token' => $token,
-			) ),
-			'timeout' => 20,
-			'retries' => 1,
-		) );
-		if ( $publish['status'] >= 200 && $publish['status'] < 300 ) {
-			$id = ( is_array( $publish['body'] ) && ! empty( $publish['body']['id'] ) ) ? (string) $publish['body']['id'] : '';
-			return array( 'external_id' => $id );
-		}
-		return array( 'error' => 'Instagram publish failed: ' . $this->http->sanitize_provider_message( $publish['error'] ?? 'http_' . $publish['status'] ) );
-	}
-
-	private function publish_gbp( string $text, ?array $image ): array {
-		if ( ! defined( 'BMTG_GBP_ENABLED' ) || ! BMTG_GBP_ENABLED ) {
-			return array( 'error' => 'Google Business Profile is disabled (feature flag off).' );
-		}
-		return array( 'error' => 'Google Business Profile publishing not yet implemented (awaiting API confirmation).' );
 	}
 
 	/* ------------------------------------------------------------------ */

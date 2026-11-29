@@ -9,7 +9,7 @@ use BMTG\Integrations\Content_Migrations;
 
 /**
  * Content generation pipeline (Phase 3).
- * Steps: outline -> draft -> link validation -> price validation -> SEO -> image -> social variants.
+ * Steps: outline -> draft -> link validation -> price validation -> SEO -> image.
  * All LLM calls go through Manager::client() (Groq primary, OpenRouter fallback).
  * Server computes prices; LLM only receives placeholders.
  */
@@ -95,10 +95,6 @@ class Content_Pipeline {
 		// Step 6: Image selection.
 		$image = $this->select_image( $topic, $content_id );
 		$payload['image'] = $image;
-
-		// Step 7: Social variants.
-		$social = $this->generate_social_variants( $topic, $draft, $seo, $image, $site_url );
-		$payload['social'] = $social;
 
 		// Save.
 		$now = current_time( 'mysql', true );
@@ -220,9 +216,8 @@ class Content_Pipeline {
 		$system = "You are a senior travel writer for BM Travel Group. Write a draft article in English. " .
 			"Use ONLY the approved knowledge below for facts. Do not invent prices, dates, or supplier details. " .
 			"Include placeholder [PRICE] where a cost would appear — the server fills real prices server-side. " .
-			"Include a clear CTA with the WhatsApp click-to-chat link and Instagram profile link placeholders. " .
 			"Tone: warm, professional, helpful, never pushy. 1-3 short sentences per paragraph when possible.";
-		$user = "Topic: {$topic}\nType: {$type}\nOutline sections:\n{$sections_text}\nRequired CTA elements: WhatsApp link placeholder [WHATSAPP_LINK], Instagram profile placeholder [INSTAGRAM_LINK]." . $knowledge_text;
+		$user = "Topic: {$topic}\nType: {$type}\nOutline sections:\n{$sections_text}" . $knowledge_text;
 		return $this->llm_chat( array(
 			array( 'role' => 'system', 'content' => $system ),
 			array( 'role' => 'user', 'content' => $user ),
@@ -245,7 +240,7 @@ class Content_Pipeline {
 		foreach ( $urls as $url ) {
 			$url_host = (string) wp_parse_url( $url, PHP_URL_HOST );
 			if ( $url_host !== '' && $url_host !== $host ) {
-				// External link - allow (Instagram, WhatsApp, Unsplash, etc.)
+				// External link - allow (Unsplash, etc.)
 				continue;
 			}
 			// Internal link: must resolve to a published post/page.
@@ -264,15 +259,9 @@ class Content_Pipeline {
 			}
 		}
 
-		// Verify WhatsApp and Instagram CTA links are present.
-		$has_whatsapp = stripos( $draft, 'wa.me' ) !== false || stripos( $draft, '[WHATSAPP_LINK]' ) !== false;
-		$has_instagram = stripos( $draft, 'instagram.com' ) !== false || stripos( $draft, '[INSTAGRAM_LINK]' ) !== false;
-
 		return array(
-			'ok'      => $has_whatsapp && $has_instagram,
+			'ok'      => true,
 			'removed' => $removed,
-			'has_whatsapp' => $has_whatsapp,
-			'has_instagram' => $has_instagram,
 		);
 	}
 
@@ -376,24 +365,6 @@ class Content_Pipeline {
 			// best-effort
 		}
 		return $pool;
-	}
-
-	/* ------------------------------------------------------------------ */
-	/* Step 7: Social variants                                            */
-	/* ------------------------------------------------------------------ */
-
-	private function generate_social_variants( string $topic, string $draft, array $seo, ?array $image, string $site_url ): array {
-		$permalink = $site_url;
-		$fb_caption = "Discover {$topic} with BM Travel Group. Bespoke journeys in India, Nepal, Bhutan and Sri Lanka. {$seo['meta_description']} {$permalink}";
-		$ig_caption = "{$topic} — bespoke journeys crafted with care. #BMTravelGroup #TravelIndia #Nepal #Bhutan #SriLanka #BespokeTravel {$permalink}";
-		$ig_caption = mb_substr( $ig_caption, 0, 2200 );
-		$gbp_text = "Discover {$topic} with BM Travel Group. {$seo['meta_description']} Book your journey: {$permalink}";
-
-		return array(
-			'facebook' => array( 'text' => $fb_caption, 'image' => $image ),
-			'instagram' => array( 'text' => $ig_caption, 'image' => $image ),
-			'google_business' => array( 'text' => $gbp_text, 'image' => $image ),
-		);
 	}
 
 	/* ------------------------------------------------------------------ */

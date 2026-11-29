@@ -12,7 +12,6 @@ class Shortcodes {
 		add_shortcode( 'bmtg_chatbot', array( __CLASS__, 'chatbot' ) );
 		add_shortcode( 'bmtg_chat_widget', array( __CLASS__, 'chatbot' ) );
 		add_shortcode( 'bmtg_lead_form', array( __CLASS__, 'lead_form' ) );
-		add_shortcode( 'bmtg_whatsapp', array( __CLASS__, 'whatsapp' ) );
 		add_shortcode( 'bmtg_inquiry_form', array( __CLASS__, 'inquiry_form' ) );
 	}
 
@@ -49,19 +48,6 @@ class Shortcodes {
 		var r=await fetch(w.dataset.rest+'/lead',{method:'POST',headers:{'Content-Type':'application/json','X-WP-Nonce':w.dataset.nonce},credentials:'same-origin',body:JSON.stringify(payload)});var d=await r.json(); if(!r.ok) throw new Error(d.error||'Failed'); msg.textContent='Thank you. Our team will assist you shortly.';}catch(e){msg.textContent=e.message||'Unable to submit.';}}});})();</script>
 		<style>.bmtg-inline-lead{max-width:520px;padding:16px;border:1px solid #e8e2d6;border-radius:14px;background:#fffdf8}.bmtg-inline-lead label{display:block;margin:8px 0;font-size:14px}.bmtg-inline-lead input,.bmtg-inline-lead textarea{width:100%;padding:8px;border:1px solid #ddd;border-radius:8px}.bmtg-inline-lead .bmtg-inline-submit{background:#1f4e3d;color:#fff;border:none;padding:10px 14px;border-radius:999px;cursor:pointer}.bmtg-muted{color:#666;font-size:13px}</style>
 		<?php return (string) ob_get_clean();
-	}
-
-	public static function whatsapp( $atts = array() ): string {
-		$s = get_option( 'bmtg_chatbot_settings', array() );
-		$atts = shortcode_atts( array(
-			'number' => $s['whatsapp_number'] ?? '',
-			'text'   => $s['whatsapp_prefill'] ?? 'Hello BM Travel Group, I would like assistance planning a journey.',
-			'label'  => 'Chat on WhatsApp',
-		), $atts, 'bmtg_whatsapp' );
-		$num = preg_replace('/\D+/', '', (string)$atts['number']);
-		if ($num === '') return '';
-		$url = 'https://wa.me/' . rawurlencode($num) . '?text=' . rawurlencode((string)$atts['text']);
-		return '<a class="bmtg-wa-btn" href="'.esc_url($url).'" target="_blank" rel="noopener">'.esc_html($atts['label']).'</a><style>.bmtg-wa-btn{display:inline-block;background:#25D366;color:#fff;padding:10px 14px;border-radius:999px;text-decoration:none;font-weight:600}</style>';
 	}
 
 	public static function inquiry_form( $atts = array() ): string { return self::lead_form($atts); }
