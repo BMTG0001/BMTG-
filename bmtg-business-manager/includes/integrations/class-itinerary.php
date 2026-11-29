@@ -611,7 +611,25 @@ button:hover{background:#0e7a6e}
 			$pdf->link_annotation( $margin, $footer_y - 30, strlen( $phone ) * 4.5, 10, $tel );
 		}
 
-		return $pdf->finalize();
+		try {
+			$result = $pdf->finalize();
+		} catch ( \Throwable $e ) {
+			error_log( '[BMTG Itinerary] PDF build error: ' . $e->getMessage() );
+			return '';
+		}
+		return $result;
+	}
+
+	/**
+	 * QA gate: validate generated PDF is well-formed before delivery.
+	 * Returns true if the PDF passes basic validation.
+	 */
+	public static function qa_validate_pdf( string $pdf ): bool {
+		if ( empty( $pdf ) ) return false;
+		if ( substr( $pdf, 0, 5 ) !== '%PDF-' ) return false;
+		if ( strlen( $pdf ) < 100 ) return false;
+		if ( strpos( $pdf, '%%EOF' ) === false ) return false;
+		return true;
 	}
 
 	/**
@@ -626,6 +644,10 @@ button:hover{background:#0e7a6e}
 	 * Output binary PDF with correct headers.
 	 */
 	private static function output_pdf( string $pdf, string $filename ): void {
+		if ( ! self::qa_validate_pdf( $pdf ) ) {
+			error_log( '[BMTG Itinerary] QA failed: invalid PDF generated for ' . $filename );
+			wp_die( 'Itinerary document could not be generated. Please contact BM Travel Group.', 'PDF Generation Error', array( 'response' => 500 ) );
+		}
 		nocache_headers();
 		header( 'Content-Type: application/pdf' );
 		header( 'Content-Disposition: inline; filename="' . sanitize_file_name( $filename ) . '.pdf"' );
