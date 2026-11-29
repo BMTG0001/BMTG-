@@ -321,6 +321,49 @@ class Itinerary {
 		if ($token === '' || !preg_match('/^[A-Za-z0-9]+$/', $token)) { wp_die('Invalid itinerary link.', '', array('response'=>400)); }
 		$data = get_transient('bmtg_itpdf_' . $token);
 		if (!is_array($data)) { wp_die('This itinerary link has expired. Please ask in chat to create it again.', '', array('response'=>404)); }
+
+		// Require email before serving the itinerary.
+		$email = '';
+		if (isset($_GET['email']) && is_string($_GET['email'])) { $email = sanitize_email((string) $_GET['email']); }
+		elseif (isset($_POST['email']) && is_string($_POST['email'])) { $email = sanitize_email((string) $_POST['email']); }
+
+		$already_has_email = ! empty($data['email'] ?? '');
+
+		if ($email !== '' && is_email($email) && ! $already_has_email) {
+			// Store the email against this itinerary token.
+			if (!empty($data['v']) && $data['v'] === 2) {
+				$data['email'] = $email;
+				$data['email_at'] = time();
+				set_transient('bmtg_itpdf_' . $token, $data, 7 * DAY_IN_SECONDS);
+				if (!empty($data['cid'])) {
+					update_post_meta((int) $data['cid'], '_bmtg_itinerary_email', $email);
+					update_post_meta((int) $data['cid'], '_bmtg_itinerary_email_at', time());
+				}
+			}
+			$already_has_email = true;
+		}
+
+		if (! $already_has_email) {
+			// Show email capture form.
+			$action_url = admin_url('admin-post.php?action=bmtg_itinerary_pdf&doc=' . rawurlencode($token));
+			$title = (is_array($data['data'] ?? null) && !empty($data['data']['title'])) ? (string)$data['data']['title'] : 'Itinerary';
+			$e = function($v){ return esc_html((string)$v); };
+			$eu = function($v){ return esc_url((string)$v); };
+			$form = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'.$e($title).' — BM Travel Group</title><style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#fffdf8;color:#1f2937;margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh}
+.card{background:#fff;border:1px solid #e8e2d6;border-radius:16px;padding:40px 32px;max-width:420px;width:92%;box-shadow:0 10px 30px rgba(0,0,0,0.06)}
+.card h1{font-size:22px;margin:0 0 8px;color:#075e54}
+.card p{font-size:14px;color:#4b5563;margin:0 0 24px;line-height:1.5}
+label{display:block;font-size:13px;font-weight:600;margin-bottom:6px;color:#374151}
+input[type=email]{width:100%;padding:12px 14px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;box-sizing:border-box;margin-bottom:16px}
+button{width:100%;background:#075e54;color:#fff;border:none;border-radius:8px;padding:12px;font-size:15px;font-weight:600;cursor:pointer}
+button:hover{background:#0e7a6e}
+.note{font-size:12px;color:#6b7280;margin-top:12px}
+</style></head><body><div class="card"><h1>Get your itinerary</h1><p>Enter your email to view and download your BM Travel Group itinerary PDF.</p><form method="get" action="'.$eu($action_url).'"><input type="hidden" name="action" value="bmtg_itinerary_pdf"><input type="hidden" name="doc" value="'.$e($token).'"><label for="email">Email address</label><input type="email" id="email" name="email" required placeholder="you@example.com"><button type="submit">Send itinerary to my email</button></form><p class="note">We’ll email you a copy and keep your details private.</p></div></body></html>';
+			echo $form;
+			exit;
+		}
+
 		if (!empty($data['v']) && $data['v'] === 2 && !empty($data['data'])) {
 			$structured = is_array($data['data']) ? $data['data'] : array();
 			$images = is_array($data['images'] ?? null) ? $data['images'] : array();
