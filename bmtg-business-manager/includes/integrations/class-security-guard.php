@@ -54,6 +54,20 @@ class Security_Guard {
 		$ua = (string) ( $_SERVER['HTTP_USER_AGENT'] ?? '' );
 		$uri = parse_url( $_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH );
 
+		// Never block WordPress admin / login areas (they have their own protection).
+		if ( strpos( $uri, '/wp-admin/' ) === 0 || strpos( $uri, '/wp-login.php' ) === 0 || strpos( $uri, '/xmlrpc.php' ) === 0 ) {
+			// Still apply rate limiting on admin, but skip attack-pattern block for these paths.
+			if ( ! $this->check_rate_limit( 'page_' . $ip, self::MAX_REQUESTS_PER_MINUTE, 60 ) ) {
+				$this->is_blocked = true;
+				$this->block_reason = 'rate_limited';
+				if ( $this->config['block_attackers'] ) {
+					$this->route_attacker_back();
+				}
+				return false;
+			}
+			return true;
+		}
+
 		// 1. Check IP blocklist.
 		if ( $this->is_ip_blocked( $ip ) ) {
 			$this->is_blocked = true;

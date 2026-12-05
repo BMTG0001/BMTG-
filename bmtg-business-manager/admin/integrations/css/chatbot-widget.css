@@ -118,9 +118,26 @@
   align-items: center;
   justify-content: center;
   transition: background 0.15s;
+  margin-left: auto;
 }
 .bmtg-chat-header .bmtg-close:hover { background: rgba(255,255,255,0.12); }
 .bmtg-chat-header .bmtg-close svg { width: 20px; height: 20px; fill: currentColor; }
+
+.bmtg-chat-header .bmtg-cancel {
+  background: transparent;
+  border: none;
+  color: rgba(255,255,255,0.9);
+  cursor: pointer;
+  padding: 6px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s;
+  margin-right: 6px;
+}
+.bmtg-chat-header .bmtg-cancel:hover { background: rgba(255,255,255,0.12); }
+.bmtg-chat-header .bmtg-cancel svg { width: 18px; height: 18px; fill: currentColor; }
 
 .bmtg-chat-messages {
   flex: 1 1 auto;

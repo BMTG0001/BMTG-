@@ -209,7 +209,25 @@
       if(!started){ started=true; renderQuick(); }
       return session;
     }
-    function openPanel(){ panel.classList.add('open'); launcher.style.display='none'; ensureSession().then(()=>ta.focus()).catch(()=>addMsg('assistant','Unable to start chat right now. Please try again.')); }
+    function openPanel(){
+      panel.classList.add('open');
+      launcher.style.display='none';
+      ensureSession().then(()=>{
+        ta.focus();
+        // Restore persisted messages for this session, if any.
+        if(session){
+          const persisted = loadMessages(session.session_id);
+          if(persisted && persisted.length){
+            // Skip the first assistant greeting if already present.
+            const startIdx = msgs.querySelectorAll('.bmtg-msg').length > 0 ? 0 : 0;
+            persisted.forEach(function(m){
+              if(m.role === 'user') addMsg('user', m.content, null);
+              else if(m.role === 'assistant') addMsg('assistant', m.content, null);
+            });
+          }
+        }
+      }).catch(()=>addMsg('assistant','Unable to start chat right now. Please try again.'));
+    }
     function closePanel(){ panel.classList.remove('open'); launcher.style.display='flex'; }
     launcher.addEventListener('click', openPanel); closeBtn.addEventListener('click', closePanel);
     // Minimize / Cancel: hides the panel but keeps the session + messages alive. Launcher stays hidden until user reopens via panel toggle.

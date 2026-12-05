@@ -394,25 +394,22 @@ class Chatbot {
 		$post = $this->get_conversation( $req );
 		if ( ! $post ) return $this->private_response( array( 'error' => 'Invalid session.' ), 403 );
 
-		// Security guard — scan for spam/attacks.
+		// Security guard — scan message content for spam/attacks (REST-safe: no redirect).
 		$ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
 		$guard = $this->security();
-		if ( ! $guard->guard() ) {
-			return $this->private_response( array( 'error' => 'Access restricted.' ), 403 );
+		$scan = $guard->scan_message( $text, $ip );
+		if ( ! $scan['ok'] ) {
+			$guard->maybe_auto_block_ip( $ip, $scan['reason'] ?? 'spam_message' );
+			return $this->private_response( array( 'error' => 'Message not accepted.' ), 400 );
 		}
 
+		// REST-level rate limit (guard() handles page-level rate limiting on init).
 		if ( ! $this->rate_limit_ok( 'msg_' . $ip . '_' . $post->ID, 20, 60 ) ) {
 			return $this->private_response( array( 'error' => 'Too many messages. Please wait.' ), 429 );
 		}
 
 		$text = trim( wp_strip_all_tags( (string) $req->get_param( 'message' ) ) );
 		if ( $text === '' || mb_strlen( $text ) > 2000 ) return $this->private_response( array( 'error' => 'Invalid message.' ), 400 );
-
-		// Scan message content for spam.
-		$scan = $guard->scan_message( $text, $ip );
-		if ( ! $scan['ok'] ) {
-			return $this->private_response( array( 'error' => 'Message not accepted.' ), 400 );
-		}
 
 		if ( preg_match('/https?:\/\//i', $text) && substr_count($text, 'http') > 2 ) {
 			return $this->private_response( array( 'error' => 'Message rejected.' ), 400 );
