@@ -16,7 +16,8 @@
     user:'M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4m0 2c-4.42 0-8 2-8 4.5V21h16v-2.5c0-2.5-3.58-4.5-8-4.5z',
     wa:'M20.52 3.48A11.86 11.86 0 0 0 12.07 0C5.5 0 .16 5.34.16 11.9c0 2.1.55 4.15 1.6 5.96L0 24l6.3-1.65a11.9 11.9 0 0 0 5.76 1.47h.01c6.56 0 11.9-5.34 11.9-11.9 0-3.18-1.24-6.17-3.45-8.44zM12.07 21.8h-.01a9.9 9.9 0 0 1-5.04-1.38l-.36-.21-3.74.98 1-3.64-.24-.38a9.86 9.86 0 0 1-1.51-5.27c0-5.45 4.44-9.89 9.9-9.89 2.64 0 5.12 1.03 6.99 2.9a9.82 9.82 0 0 1 2.9 6.99c0 5.45-4.44 9.9-9.89 9.9zm5.43-7.41c-.3-.15-1.77-.87-2.04-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.5h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.22 3.08c.15.2 2.1 3.2 5.08 4.49.71.31 1.27.49 1.7.63.71.23 1.36.2 1.87.12.57-.09 1.77-.72 2.02-1.42.25-.7.25-1.3.17-1.42-.07-.12-.27-.2-.57-.35z',
     form:'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6m4 18H6V4h7v5h5v11M8 12h8v2H8v-2m0 4h8v2H8v-2z',
-    tick:'M1 5l3 3 6-6M6 8l3 3 6-6'
+    tick:'M1 5l3 3 6-6M6 8l3 3 6-6',
+    minimize:'M16 3H1v18h16V3zm-2 16H4V5h10v14zm-2-6v-2H6v2zm2 4H4v-2h10v2z',
   };
   function nowTime(){try{return new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});}catch(e){return '';}}
   function renderBody(target, text){
@@ -60,6 +61,17 @@
     };
     for(const k in map) node.style.setProperty(k, map[k]);
   }
+  function storageKey(sessionId){ return 'bmtg_chat_msgs_' + String(sessionId); }
+  function saveMessages(sessionId, messages){
+    try{ if(sessionId && Array.isArray(messages)) localStorage.setItem(storageKey(sessionId), JSON.stringify(messages)); }catch(e){}
+  }
+  function loadMessages(sessionId){
+    try{ if(!sessionId) return null; const raw=localStorage.getItem(storageKey(sessionId)); if(raw){ const d=JSON.parse(raw); return Array.isArray(d)?d:null; } }catch(e){}
+    return null;
+  }
+  function clearMessages(sessionId){
+    try{ if(sessionId) localStorage.removeItem(storageKey(sessionId)); }catch(e){}
+  }
   function init(mount){
     if(!mount || mount.__bmtgInit) return; mount.__bmtgInit=true;
     const launcher=el('button','bmtg-chat-launcher'); launcher.type='button'; launcher.setAttribute('aria-label','Open chat');
@@ -74,8 +86,11 @@
     const htext=el('div','bmtg-htext'); htext.innerHTML='<div class="bmtg-title"></div>' + (UI.headerTagline ? '<div class="bmtg-sub"></div>' : '');
     htext.querySelector('.bmtg-title').textContent = UI.headerTitle || 'BM Travel Group Chat';
     if(UI.headerTagline){ htext.querySelector('.bmtg-sub').textContent = UI.headerTagline; }
+
+    // Minimize / Cancel button: hides panel but keeps the session and messages alive.
+    const cancelBtn=el('button','bmtg-cancel'); cancelBtn.type='button'; cancelBtn.setAttribute('aria-label','Minimize chat'); cancelBtn.appendChild(svg(ICONS.minimize));
     const closeBtn=el('button','bmtg-close'); closeBtn.type='button'; closeBtn.setAttribute('aria-label','Close chat'); closeBtn.appendChild(svg(ICONS.close));
-    header.appendChild(avatar); header.appendChild(htext); header.appendChild(closeBtn);
+    header.appendChild(avatar); header.appendChild(htext); header.appendChild(cancelBtn); header.appendChild(closeBtn);
 
     const msgs=el('div','bmtg-chat-messages'); msgs.setAttribute('aria-live','polite');
     if(UI.iconUrl){ const wm=el('div','bmtg-watermark'); wm.style.backgroundImage='url("'+String(UI.iconUrl).replace(/"/g,'\\"')+'")'; msgs.appendChild(wm); }
@@ -129,8 +144,6 @@
     async function fetchHistory(){
       try{
         const d=await api('/message',{message:'__history__'});
-        // The message endpoint won't return history this way; history is rendered server-side or fetched separately.
-        // For now, session restoration is handled by reusing the same session_id/token.
       }catch(e){}
     }
 
@@ -158,7 +171,6 @@
       const m=el('div','bmtg-msg '+(role==='user'?'user':'assistant'));
       if(text){
         const t=el('div','bmtg-body'); renderBody(t, text); m.appendChild(t);
-        // Make itinerary PDF/download links clearly clickable
         try{
           const re=/https?:\/\/[^\s<>"')]+/g; const walker=document.createTreeWalker(t, NodeFilter.SHOW_TEXT, null);
           const nodes=[]; while(walker.nextNode()) nodes.push(walker.currentNode);
@@ -200,6 +212,8 @@
     function openPanel(){ panel.classList.add('open'); launcher.style.display='none'; ensureSession().then(()=>ta.focus()).catch(()=>addMsg('assistant','Unable to start chat right now. Please try again.')); }
     function closePanel(){ panel.classList.remove('open'); launcher.style.display='flex'; }
     launcher.addEventListener('click', openPanel); closeBtn.addEventListener('click', closePanel);
+    // Minimize / Cancel: hides the panel but keeps the session + messages alive. Launcher stays hidden until user reopens via panel toggle.
+    cancelBtn.addEventListener('click', function(){ closePanel(); });
 
     async function doSend(){
       const text=ta.value.trim(); if(!text || busy) return; ta.value=''; ta.style.height='auto';
@@ -220,6 +234,15 @@
         if(askWa && BMTGChatbot.whatsappUrl && !/https?:\/\/wa\.me/i.test(replyText)){
           addMsg('assistant', 'WhatsApp link ready to connect: ' + BMTGChatbot.whatsappUrl);
         }
+        // Persist messages after each exchange.
+        try{
+          const all = Array.from(msgs.querySelectorAll('.bmtg-msg')).map(function(el){
+            const role = el.classList.contains('user') ? 'user' : 'assistant';
+            const body = el.querySelector('.bmtg-body');
+            return { role: role, content: body ? body.textContent : '', at: nowTime() };
+          });
+          if(session) saveMessages(session.session_id, all);
+        }catch(e){}
       } catch(e){
         markDelivered(userMsg); typing.style.display='none';
         addMsg('assistant', e.message || 'Sorry, something went wrong. Please try again.');
@@ -238,6 +261,7 @@
         await api('/lead', payload);
         addMsg('assistant','Thank you. Your details have been shared with **BM Travel Group** and our team will be in touch shortly.\n\nIs there anything else I can help you with?');
         toggleLead(false);
+        try{ if(session) saveMessages(session.session_id, Array.from(msgs.querySelectorAll('.bmtg-msg')).map(function(el){ const role = el.classList.contains('user') ? 'user' : 'assistant'; const body = el.querySelector('.bmtg-body'); return { role: role, content: body ? body.textContent : '', at: nowTime() }; })); }catch(e){}
       } catch(e){ addMsg('assistant', e.message || 'Unable to submit details. Please try again.'); }
     });
   }

@@ -19,6 +19,7 @@ class Hub {
 	private ?Rest $rest = null;
 	private ?Key_Rotation $key_rotation = null;
 	private ?Content_Rest $content_rest = null;
+	private ?Security_Guard $security_guard = null;
 
 	public static function instance(): Hub {
 		if ( null === self::$instance ) {
@@ -28,6 +29,10 @@ class Hub {
 	}
 
 	public function boot(): void {
+		// Security Guard — runs on init with high priority to protect every page.
+		$this->security_guard = new Security_Guard();
+		add_action( 'init', array( $this->security_guard, 'guard' ), 1 );
+
 		Activator::add_capability();
 		$migrations = new Migrations();
 		$migrations->maybe_migrate();
@@ -167,6 +172,8 @@ class Hub {
 	public function audit(): Audit { return $this->audit; }
 	public function key_rotation(): Key_Rotation { return $this->key_rotation; }
 	public function content_rest(): Content_Rest { return $this->content_rest; }
+
+	public function security_guard(): Security_Guard { return $this->security_guard; }
 
 	/* ------------------------------------------------------------------ */
 	/* Cache release (Section 3.9)                                        */

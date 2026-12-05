@@ -6,22 +6,42 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Public Website Chatbot module (integrated with Integrations Hub).
- * Shares approved knowledge/AI providers with Private Collection Ask BMTG but enforces separate auth and privacy.
+ * Public Website Chatbot module — redesigned for progressive, research-backed
+ * travel assistance for India, Nepal, Bhutan, and Sri Lanka.
+ *
+ * Design principles:
+ *   - One question at a time; never overwhelm the visitor.
+ *   - Research-backed responses from the published website; sources never revealed.
+ *   - PDF itinerary generation on request, with preview/download.
+ *   - Form capture or contact-us redirection for sales handoff.
+ *   - Persistent conversation storage; survives page reloads until cache cleared.
+ *   - Security integration: every message scanned for spam/attacks.
  */
 class Chatbot {
+
 	public const OPTION_KEY = 'bmtg_chatbot_settings';
 	public const CONVERSATION_CPT = 'bmtg_chat_conv';
 	public const CRON_RETENTION = 'bmtg_chatbot_retention_cleanup';
 
+	// Progressive disclosure stages.
+	const STAGE_GREETING   = 'greeting';
+	const STAGE_DESTINATION = 'destination';
+	const STAGE_DURATION    = 'duration';
+	const STAGE_TRAVELLERS  = 'travellers';
+	const STAGE_INTERESTS   = 'interests';
+	const STAGE_OFFER_PDF   = 'offer_pdf';
+	const STAGE_COMPLETE    = 'complete';
+
 	private Hub $hub;
+	private ?Research_Assistant $research = null;
+	private ?Security_Guard $security = null;
 
 	public function __construct( Hub $hub ) {
 		$this->hub = $hub;
 	}
 
 	public function register_hooks(): void {
-		add_action( 'init', array( $this, 'register_storage' ) );
+		add_action( 'init', array( $this, 'register_storage' ), 5 );
 		add_shortcode( 'bmtg_chatbot', array( $this, 'shortcode' ) );
 		add_action( 'wp_enqueue_scripts', array( $this, 'register_assets' ) );
 		add_action( 'wp_footer', array( $this, 'maybe_auto_inject' ) );
@@ -31,6 +51,10 @@ class Chatbot {
 			wp_schedule_event( time() + DAY_IN_SECONDS, 'daily', self::CRON_RETENTION );
 		}
 	}
+
+	/* ------------------------------------------------------------------ */
+	/* Storage / CPT                                                      */
+	/* ------------------------------------------------------------------ */
 
 	public function register_storage(): void {
 		register_post_type( self::CONVERSATION_CPT, array(
@@ -42,15 +66,19 @@ class Chatbot {
 		) );
 	}
 
+	/* ------------------------------------------------------------------ */
+	/* Settings                                                           */
+	/* ------------------------------------------------------------------ */
+
 	public function defaults(): array {
 		return array(
 			'enabled'              => false,
 			'auto_inject'          => false,
 			'excluded_pages'       => array(),
-			'greeting'             => "Welcome to **BM Travel Group**.\n\nHow can I help you plan your journey in **India, Nepal, Bhutan, or Sri Lanka**?",
+			'greeting'             => "Welcome to BM Travel Group. How may I assist with your journey through India, Nepal, Bhutan, or Sri Lanka?",
 			'operating_hours'      => '',
 			'fallback_message'     => "I’m unable to assist with that right now. I can connect you with our team if you would like.",
-			'handover_message'     => "A member of our **BM Travel Group** team will assist you shortly.",
+			'handover_message'     => "A member of our BM Travel Group team will assist you shortly.",
 			'model_groq'           => 'llama-3.3-70b-versatile',
 			'model_openrouter'     => 'openai/gpt-4o-mini',
 			'knowledge'            => array(),
@@ -62,6 +90,7 @@ class Chatbot {
 			'contact_email'        => '',
 			'lead_notify_email'    => '',
 			'contact_phone'        => '',
+			'contact_page_url'     => home_url( '/contact' ),
 			'quick_questions'      => array(
 				'What services do you offer?',
 				'Plan a journey to India, Nepal, Bhutan, or Sri Lanka',
@@ -69,7 +98,6 @@ class Chatbot {
 				'Help me create an itinerary',
 				'How can I contact your team?',
 			),
-			// Appearance / layout
 			'ui_header_bg'         => '#075e54',
 			'ui_header_accent'     => '#128c7e',
 			'ui_chat_bg'           => '#ece5dd',
@@ -94,7 +122,6 @@ class Chatbot {
 			'ui_button_text'       => '#ffffff',
 			'ui_button_font_size'  => '13',
 			'ui_button_radius'     => '18',
-			// Canva itinerary
 			'canva_itinerary_enabled'      => false,
 			'canva_itinerary_template_id'  => '',
 			'canva_itinerary_design_type'  => 'doc',
@@ -105,6 +132,28 @@ class Chatbot {
 		$opts = get_option( self::OPTION_KEY, array() );
 		return is_array( $opts ) ? array_merge( $this->defaults(), $opts ) : $this->defaults();
 	}
+
+	/* ------------------------------------------------------------------ */
+	/* Helpers: Research + Security                                       */
+	/* ------------------------------------------------------------------ */
+
+	private function research(): Research_Assistant {
+		if ( $this->research === null ) {
+			$this->research = new Research_Assistant();
+		}
+		return $this->research;
+	}
+
+	private function security(): Security_Guard {
+		if ( $this->security === null ) {
+			$this->security = new Security_Guard();
+		}
+		return $this->security;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Assets / Shortcode                                                 */
+	/* ------------------------------------------------------------------ */
 
 	public function register_assets(): void {
 		wp_register_style( 'bmtg-chatbot-widget', BMTG_PLUGIN_URL . 'admin/integrations/css/chatbot-widget.css', array(), BMTG_VERSION );
@@ -140,6 +189,8 @@ class Chatbot {
 			'operatingHours'   => '',
 			'handoverMessage'  => $s['handover_message'],
 			'requireConsent'   => ! empty( $s['require_consent'] ),
+			'contactPageUrl'   => esc_url( $s['contact_page_url'] ?? home_url( '/contact' ) ),
+			'contactEmail'     => sanitize_email( $s['contact_email'] ?? '' ),
 			'ui'               => $ui,
 			'quickQuestions'   => $quick,
 			'canvaItinerary'   => ! empty( $s['canva_itinerary_enabled'] ),
@@ -152,7 +203,7 @@ class Chatbot {
 			'headerAccent'   => $s['ui_header_accent'] ?? '#128c7e',
 			'chatBg'         => $s['ui_chat_bg'] ?? '#ece5dd',
 			'incomingBg'     => $s['ui_incoming_bg'] ?? '#ffffff',
-			'outgoingBg'     => $s['ui_outgoing_bg'] ?? '#d9fdd3',
+			'outgoingBg'     => $s['ui_outgoing_bg'] ?? '#ffffff',
 			'accent'         => $s['ui_accent'] ?? '#25d366',
 			'textColor'      => $s['ui_text_color'] ?? '#111b21',
 			'mutedColor'     => $s['ui_muted_color'] ?? '#667781',
@@ -192,7 +243,7 @@ class Chatbot {
 			'--bmtg-font-size'      => $ui['fontSize'] . 'px',
 			'--bmtg-headline-size'  => $ui['headlineSize'] . 'px',
 			'--bmtg-tagline-size'   => $ui['taglineSize'] . 'px',
-			'--bmtg-timestamp-size' => $ui['timestampSize'] . 'px',
+			'--bmtg-timestamp-size' => $ui['timestamp_size'] ?? $ui['timestampSize'] . 'px',
 			'--bmtg-button-bg'      => $ui['buttonBg'],
 			'--bmtg-button-text'    => $ui['buttonText'],
 			'--bmtg-button-font-size'=> $ui['buttonFontSize'] . 'px',
@@ -248,6 +299,10 @@ class Chatbot {
 		echo '<div id="bmtg-chatbot-mount" data-bmtg-chatbot="1" data-auto="1"></div>';
 	}
 
+	/* ------------------------------------------------------------------ */
+	/* REST Routes                                                        */
+	/* ------------------------------------------------------------------ */
+
 	public function register_routes(): void {
 		$ns = 'bmtg/v1/chatbot';
 		register_rest_route( $ns, '/session', array(
@@ -265,7 +320,7 @@ class Chatbot {
 		register_rest_route( $ns, '/itinerary-pdf', array(
 			'methods' => 'POST', 'callback' => array( $this, 'rest_itinerary_pdf' ), 'permission_callback' => '__return_true',
 		) );
-		// Staff/admin inbox actions (separate auth).
+		// Staff/admin inbox actions.
 		register_rest_route( $ns, '/inbox/(?P<id>\d+)/reply', array(
 			'methods' => 'POST', 'callback' => array( $this, 'rest_staff_reply' ), 'permission_callback' => array( $this, 'can_staff' ),
 		) );
@@ -293,6 +348,10 @@ class Chatbot {
 		return true;
 	}
 
+	/* ------------------------------------------------------------------ */
+	/* Session                                                            */
+	/* ------------------------------------------------------------------ */
+
 	public function rest_session( \WP_REST_Request $req ): \WP_REST_Response {
 		$ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
 		if ( ! $this->rate_limit_ok( 'session_' . $ip, 30, 300 ) ) {
@@ -309,6 +368,8 @@ class Chatbot {
 		update_post_meta( $post_id, '_bmtg_context', 'public_website' );
 		update_post_meta( $post_id, '_bmtg_consent', false );
 		update_post_meta( $post_id, '_bmtg_created_at', gmdate( 'c' ) );
+		update_post_meta( $post_id, '_bmtg_stage', self::STAGE_GREETING );
+		update_post_meta( $post_id, '_bmtg_contact', wp_json_encode( array() ) );
 		$this->dispatch_inbox_event( $post_id, 'conversation_started', array() );
 		return $this->private_response( array( 'session_id' => $post_id, 'session_token' => $token ) );
 	}
@@ -321,20 +382,38 @@ class Chatbot {
 		if ( ! $post || $post->post_type !== self::CONVERSATION_CPT ) return null;
 		$hash = (string) get_post_meta( $id, '_bmtg_token_hash', true );
 		if ( ! $hash || ! wp_check_password( $token, $hash ) ) return null;
-		if ( (string) get_post_meta( $id, '_bmtg_context', true ) !== 'public_website' ) return null; // strict separation
+		if ( (string) get_post_meta( $id, '_bmtg_context', true ) !== 'public_website' ) return null;
 		return $post;
 	}
+
+	/* ------------------------------------------------------------------ */
+	/* Message Handler — Core Progressive Disclosure                      */
+	/* ------------------------------------------------------------------ */
 
 	public function rest_message( \WP_REST_Request $req ): \WP_REST_Response {
 		$post = $this->get_conversation( $req );
 		if ( ! $post ) return $this->private_response( array( 'error' => 'Invalid session.' ), 403 );
+
+		// Security guard — scan for spam/attacks.
 		$ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+		$guard = $this->security();
+		if ( ! $guard->guard() ) {
+			return $this->private_response( array( 'error' => 'Access restricted.' ), 403 );
+		}
+
 		if ( ! $this->rate_limit_ok( 'msg_' . $ip . '_' . $post->ID, 20, 60 ) ) {
 			return $this->private_response( array( 'error' => 'Too many messages. Please wait.' ), 429 );
 		}
+
 		$text = trim( wp_strip_all_tags( (string) $req->get_param( 'message' ) ) );
 		if ( $text === '' || mb_strlen( $text ) > 2000 ) return $this->private_response( array( 'error' => 'Invalid message.' ), 400 );
-		// Basic spam guard.
+
+		// Scan message content for spam.
+		$scan = $guard->scan_message( $text, $ip );
+		if ( ! $scan['ok'] ) {
+			return $this->private_response( array( 'error' => 'Message not accepted.' ), 400 );
+		}
+
 		if ( preg_match('/https?:\/\//i', $text) && substr_count($text, 'http') > 2 ) {
 			return $this->private_response( array( 'error' => 'Message rejected.' ), 400 );
 		}
@@ -344,6 +423,8 @@ class Chatbot {
 		$messages[] = array( 'role' => 'user', 'content' => $text, 'at' => gmdate( 'c' ) );
 		update_post_meta( $post->ID, '_bmtg_messages', wp_json_encode( $messages ) );
 		$this->dispatch_inbox_event( $post->ID, 'message', array( 'role' => 'user', 'content' => $text ) );
+
+		// Background data collection.
 		$this->extract_and_store_requirements( $post->ID, $text );
 
 		$status = (string) get_post_meta( $post->ID, '_bmtg_status', true );
@@ -351,7 +432,13 @@ class Chatbot {
 			return $this->private_response( array( 'reply' => null, 'status' => 'staff', 'notice' => 'A team member will reply here.' ) );
 		}
 
-		$reply = $this->generate_reply( $messages, $post->ID );
+		$stage = (string) get_post_meta( $post->ID, '_bmtg_stage', true );
+		if ( $stage === '' ) { $stage = self::STAGE_GREETING; update_post_meta( $post->ID, '_bmtg_stage', $stage ); }
+
+		// Generate AI reply with progressive disclosure logic.
+		$reply = $this->generate_reply( $messages, $post->ID, $stage, $text );
+
+		// Attach Unsplash image if requested.
 		$image = $this->maybe_attach_unsplash_image( $text, $messages );
 		if ( ! $image && $this->user_wants_image( $text ) ) {
 			$note = 'I am unable to display a photo right now. If you would like, I can share travel details or help plan a visit.';
@@ -359,6 +446,8 @@ class Chatbot {
 				$reply = trim( $reply . "\n\n" . $note );
 			}
 		}
+
+		// Canva itinerary (optional).
 		$extra = array();
 		$canva = $this->maybe_create_canva_itinerary( $text, $reply, $messages );
 		if ( $canva ) {
@@ -369,14 +458,19 @@ class Chatbot {
 			}
 			$extra['canva'] = $canva;
 		}
-		$pdf = $this->maybe_create_itinerary_pdf( $text, $messages, $post->ID );
+
+		// PDF itinerary generation.
+		$pdf = $this->maybe_create_itinerary_pdf( $text, $messages, $post->ID, $stage );
 		$pdf_url = is_array($pdf) ? (string)($pdf['pdf_url'] ?? '') : '';
 		if ( $pdf_url ) {
 			if ( stripos( $reply, $pdf_url ) === false && stripos( $reply, 'Download itinerary' ) === false ) {
-				$reply = trim( $reply . "\n\n**Itinerary PDF (download/print):** " . $pdf_url );
+				$reply = trim( $reply . "\n\n**Itinerary PDF (download/preview):** " . $pdf_url );
 			}
 		}
+
+		// Safety filter — truthful about PDF delivery.
 		$reply = $this->sanitize_email_claims( $reply, $pdf_url ?: null );
+
 		$messages[] = array( 'role' => 'assistant', 'content' => $reply, 'at' => gmdate( 'c' ) );
 		if ( $image ) {
 			$messages[] = array( 'role' => 'assistant', 'content' => '[image]', 'at' => gmdate( 'c' ), 'image' => $image );
@@ -384,14 +478,152 @@ class Chatbot {
 		}
 		update_post_meta( $post->ID, '_bmtg_messages', wp_json_encode( $messages ) );
 		$this->dispatch_inbox_event( $post->ID, 'message', array( 'role' => 'assistant', 'content' => $reply ) );
-		$out = array( 'reply' => $reply, 'status' => 'ai', 'image' => $image );
+
+		$out = array( 'reply' => $reply, 'status' => 'ai', 'image' => $image, 'stage' => $stage );
 		if ( $canva ) $out['canva'] = $canva;
 		if ( $pdf_url ) $out['pdf_url'] = $pdf_url;
 		return $this->private_response( $out );
 	}
 
 	/* ------------------------------------------------------------------ */
-	/* Background data collection for sales team                          */
+	• Progressive Disclosure: determine what to ask next                  */
+	/* ------------------------------------------------------------------ */
+
+	private function generate_reply( array $messages, int $conversation_id, string $stage, string $latest_user_text ): string {
+		$s = $this->settings();
+
+		// Safety check.
+		if ( $this->is_disallowed_request( $latest_user_text ) ) {
+			$refusal = 'I can only assist with respectful travel planning for BM Travel Group destinations and services. If you wish, I can help you plan a journey in India, Nepal, Bhutan, or Sri Lanka.';
+			$this->dispatch_inbox_event( $conversation_id, 'safety_refusal', array( 'reason' => 'policy' ) );
+			return $refusal;
+		}
+
+		$contact_raw = get_post_meta( $conversation_id, '_bmtg_contact', true );
+		$contact = is_array( json_decode( $contact_raw, true ) ) ? json_decode( $contact_raw, true ) : array();
+
+		$has_dest = ! empty( $contact['destination'] );
+		$has_dates = ! empty( $contact['dates'] ) || ! empty( $contact['days'] );
+		$has_travellers = ! empty( $contact['travellers'] );
+		$has_interests = ! empty( $contact['interests'] );
+
+		// STAGE MACHINE — ask one question at a time.
+		switch ( $stage ) {
+			case self::STAGE_GREETING:
+				update_post_meta( $conversation_id, '_bmtg_stage', self::STAGE_DESTINATION );
+				return $this->greeting_reply( $s );
+
+			case self::STAGE_DESTINATION:
+				if ( $has_dest ) {
+					update_post_meta( $conversation_id, '_bmtg_stage', self::STAGE_DURATION );
+					return $this->ask_duration( $s, $contact );
+				}
+				// Extract destination if mentioned.
+				if ( ! empty( $contact['destination'] ) ) {
+					update_post_meta( $conversation_id, '_bmtg_stage', self::STAGE_DURATION );
+					return $this->ack_destination_and_ask_duration( $s, $contact );
+				}
+				return $this->ask_destination( $s );
+
+			case self::STAGE_DURATION:
+				if ( $has_dates ) {
+					update_post_meta( $conversation_id, '_bmtg_stage', self::STAGE_TRAVELLERS );
+					return $this->ask_travellers( $s, $contact );
+				}
+				return $this->ask_duration_again( $s, $contact );
+
+			case self::STAGE_TRAVELLERS:
+				if ( $has_travellers ) {
+					update_post_meta( $conversation_id, '_bmtg_stage', self::STAGE_INTERESTS );
+					return $this->ask_interests( $s, $contact );
+				}
+				return $this->ask_travellers_again( $s, $contact );
+
+			case self::STAGE_INTERESTS:
+				if ( $has_interests ) {
+					update_post_meta( $conversation_id, '_bmtg_stage', self::STAGE_OFFER_PDF );
+					return $this->offer_pdf_or_form( $s, $contact );
+				}
+				return $this->ask_interests_again( $s, $contact );
+
+			case self::STAGE_OFFER_PDF:
+				// User already has enough context; respond helpfully and re-offer.
+				return $this->offer_pdf_or_form( $s, $contact );
+
+			case self::STAGE_COMPLETE:
+			default:
+				return $this->fallback_helpful( $s, $contact );
+		}
+	}
+
+	private function greeting_reply( array $s ): string {
+		return (string) ( $s['greeting'] ?? 'Welcome to BM Travel Group. How may I assist with your journey through India, Nepal, Bhutan, or Sri Lanka?' );
+	}
+
+	private function ask_destination( array $s ): string {
+		$dests = implode( ', ', array_slice( $this->research()->supported_destinations(), 0, 4 ) );
+		return "I’d be happy to help you plan a journey. Which destination are you considering — $dests?";
+	}
+
+	private function ack_destination_and_ask_duration( array $s, array $contact ): string {
+		$dest = $contact['destination'];
+		return "A journey to $dest sounds wonderful. For how many days or nights would you like to travel?";
+	}
+
+	private function ask_duration( array $s, array $contact ): string {
+		$dest = ! empty( $contact['destination'] ) ? ' ' . $contact['destination'] : '';
+		return "How many days or nights would you like to spend$dest?";
+	}
+
+	private function ask_duration_again( array $s, array $contact ): string {
+		return "Could you please share how many days or nights you plan to travel?";
+	}
+
+	private function ask_travellers( array $s, array $contact ): string {
+		$dest = ! empty( $contact['destination'] ) ? $contact['destination'] . ' ' : '';
+		$dates = ! empty( $contact['dates'] ) ? 'around ' . $contact['dates'] . ' ' : '';
+		return "Thank you. How many travellers will be joining the$dest$datesjourney?";
+	}
+
+	private function ask_travellers_again( array $s, array $contact ): string {
+		return "How many travellers will be joining?";
+	}
+
+	private function ask_interests( array $s, array $contact ): string {
+		$dest = ! empty( $contact['destination'] ) ? $contact['destination'] : 'your journey';
+		return "What interests you most about $dest — heritage, culture, shopping, wildlife, wellness, or something else?";
+	}
+
+	private function ask_interests_again( array $s, array $contact ): string {
+		return "Could you tell me your interests so I can tailor the suggestions?";
+	}
+
+	private function offer_pdf_or_form( array $s, array $contact ): string {
+		$dest = ! empty( $contact['destination'] ) ? $contact['destination'] : 'your journey';
+		$days = ! empty( $contact['days'] ) ? $contact['days'] . '-day' : '';
+		$travellers = ! empty( $contact['travellers'] ) ? ' for ' . $contact['travellers'] . ' travellers' : '';
+
+		$msg = "I can prepare a personalised itinerary for the$dest$days$travellers journey. Would you like me to create a downloadable PDF itinerary for you?";
+
+		// Always offer form/contact as the next step for sales team.
+		$contact_page = esc_url( $s['contact_page_url'] ?? home_url( '/contact' ) );
+		$contact_email = sanitize_email( $s['contact_email'] ?? '' );
+
+		$msg .= "\n\nIf you’d like our team to prepare a tailored quote, please fill in the details form or connect with us at " . $contact_page;
+		if ( $contact_email !== '' ) {
+			$msg .= " or email " . $contact_email;
+		}
+		$msg .= ".";
+
+		return $msg;
+	}
+
+	private function fallback_helpful( array $s, array $contact ): string {
+		return "Is there anything else I can help you with regarding your journey to India, Nepal, Bhutan, or Sri Lanka?";
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Background Data Collection                                         */
 	/* ------------------------------------------------------------------ */
 
 	private function extract_and_store_requirements( int $conversation_id, string $text ): void {
@@ -409,7 +641,7 @@ class Chatbot {
 			}
 		}
 
-		// Duration / days.
+		// Days / duration.
 		if ( empty( $contact['days'] ) && preg_match( '/\b(\d{1,2})\s*(day|days|night|nights)\b/i', $text, $m ) ) {
 			$contact['days'] = (int) $m[1];
 			$changed = true;
@@ -427,13 +659,13 @@ class Chatbot {
 			}
 		}
 
-		// Number of travellers.
+		// Travellers.
 		if ( empty( $contact['travellers'] ) && preg_match( '/\b(\d{1,2})\s*(pax|person|people|traveller|traveler|guest|guests)\b/i', $text, $p ) ) {
 			$contact['travellers'] = (int) $p[1];
 			$changed = true;
 		}
 
-		// Interests / preferences.
+		// Interests.
 		$interest_keywords = array( 'heritage','culture','shopping','wildlife','wellness','luxury','safari','trekking','beach','temple','fort','palace','market','food','spa','adventure','romantic','honeymoon','family' );
 		$found_interests = array();
 		foreach ( $interest_keywords as $kw ) {
@@ -446,7 +678,7 @@ class Chatbot {
 			$changed = true;
 		}
 
-		// Store raw requirements text accumulatively.
+		// Accumulate raw requirements.
 		$reqs = ! empty( $contact['requirements'] ) ? (string) $contact['requirements'] : '';
 		if ( $reqs !== '' ) $reqs .= '. ';
 		$reqs .= trim( $text );
@@ -460,12 +692,40 @@ class Chatbot {
 		}
 	}
 
+	/* ------------------------------------------------------------------ */
+	/* PDF Generation                                                     */
+	/* ------------------------------------------------------------------ */
+
+	private function maybe_create_itinerary_pdf( string $user_text, array $messages, int $conversation_id, string $stage ): ?array {
+		$t = mb_strtolower( (string) $user_text );
+		$wants_pdf = $this->user_wants_pdf( $user_text ) && preg_match('/\b(itinerary|plan|trip|journey|tour)\b/u', $t);
+		$wants_create = (bool) preg_match('/\b(create|make|generate|draft|prepare|build|share|give|send)\b.{0,40}\b(itinerary|plan|day\s*by\s*day|trip\s*plan|travel\s*plan)\b|\b(itinerary|plan|day\s*by\s*day|trip\s*plan|travel\s*plan)\b/u', $t);
+		if ( ! $wants_pdf && ! $wants_create ) return null;
+
+		// Require at least destination + one more detail.
+		$contact_raw = get_post_meta( $conversation_id, '_bmtg_contact', true );
+		$contact = is_array( json_decode( $contact_raw, true ) ) ? json_decode( $contact_raw, true ) : array();
+		if ( empty( $contact['destination'] ) ) return null;
+		if ( empty( $contact['days'] ) && empty( $contact['dates'] ) && empty( $contact['travellers'] ) ) return null;
+
+		try {
+			if ( class_exists( '\\BMTG\\Integrations\\Itinerary' ) ) {
+				$pdf = \BMTG\Integrations\Itinerary::generate_chat_pdf( $user_text, $conversation_id );
+				if ( is_array($pdf) && ! empty($pdf['pdf_url']) ) return $pdf;
+			}
+		} catch ( \Throwable $e ) { return null; }
+		return null;
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Canva                                                              */
+	/* ------------------------------------------------------------------ */
+
 	private function maybe_create_canva_itinerary( string $user_text, string $reply, array $messages ): ?array {
 		$s = $this->settings();
 		if ( empty( $s['canva_itinerary_enabled'] ) ) return null;
 		$text = trim( (string) $user_text );
 		$t = mb_strtolower( $text );
-		// Only when user explicitly asks to create/make/generate/design a Canva itinerary/plan/design.
 		$explicit = (bool) preg_match('/\b(canva|create|make|generate|design|draft|prepare|build)\b.{0,40}\b(itinerary|plan|day\s*by\s*day|trip\s*plan|travel\s*plan|design)\b|\b(itinerary|plan|day\s*by\s*day|trip\s*plan|travel\s*plan)\b.{0,40}\b(in|on|with)\s+canva\b/u', $t);
 		if ( ! $explicit ) return null;
 		if ( mb_strlen( $text ) < 10 ) return null;
@@ -479,7 +739,6 @@ class Chatbot {
 					$title = 'BM Travel Group - ' . ucwords(strtolower($m[1])) . ' Journey';
 				}
 				$result = \BMTG\Integrations\Itinerary::create_canva_itinerary( $title, $text, $s['canva_itinerary_template_id'] ?? '' );
-				// Keep response useful even on Canva API failure (best-effort: don't hide a helpful outcome).
 				if ( is_array($result) && empty($result['ok']) && empty($result['notice']) ) {
 					$result['notice'] = 'I can prepare the itinerary details here. The Canva design link is not available right now, but I can share an itinerary PDF if you would like.';
 				}
@@ -489,51 +748,25 @@ class Chatbot {
 		return null;
 	}
 
+	/* ------------------------------------------------------------------ */
+	/* Helpers                                                            */
+	/* ------------------------------------------------------------------ */
+
 	private function user_wants_pdf( string $text ): bool {
 		$t = mb_strtolower( $text );
 		return (bool) preg_match('/\b(pdf|download|print|printable|save.*itinerary|itinerary.*(pdf|download|print))\b/u', $t);
 	}
 
-	private function maybe_create_itinerary_pdf( string $user_text, array $messages, int $conversation_id ): ?array {
-		$t = mb_strtolower( (string) $user_text );
-		// Create when user explicitly asks for pdf/download/print of an itinerary/plan, or asks to create/generate an itinerary.
-		$wants_pdf = $this->user_wants_pdf( $user_text ) && preg_match('/\b(itinerary|plan|trip|journey|tour)\b/u', $t);
-		$wants_create_itinerary = (bool) preg_match('/\b(create|make|generate|draft|prepare|build|share|give|send)\b.{0,40}\b(itinerary|plan|day\s*by\s*day|trip\s*plan|travel\s*plan)\b|\b(itinerary|plan|day\s*by\s*day|trip\s*plan|travel\s*plan)\b/u', $t);
-		if ( ! $wants_pdf && ! $wants_create_itinerary ) return null;
-		if ( ! preg_match('/\b\d+\s*(day|days|night|nights)\b|\b(india|nepal|bhutan|sri lanka|taj|rajasthan|kerala|goa|himalaya|ladakh|kashmir|varanasi|delhi|jaipur|mumbai|kolkata|kathmandu|pokhara|colombo|kandy|galle|sigiriya|thimphu|paro|punakha)\b/i', $user_text) ) return null;
-		try {
-			if ( class_exists( '\\BMTG\\Integrations\\Itinerary' ) ) {
-				$pdf = \BMTG\Integrations\Itinerary::generate_chat_pdf( $user_text, $conversation_id );
-				if ( is_array($pdf) && ! empty($pdf['pdf_url']) ) return $pdf;
-			}
-		} catch ( \Throwable $e ) { return null; }
-		return null;
-	}
-
-	public function rest_itinerary_pdf( \WP_REST_Request $req ): \WP_REST_Response {
-		$post = $this->get_conversation( $req );
-		if ( ! $post ) return $this->private_response( array( 'error' => 'Invalid session.' ), 403 );
-		$ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
-		if ( ! $this->rate_limit_ok( 'pdf_' . $ip . '_' . $post->ID, 6, 300 ) ) {
-			return $this->private_response( array( 'error' => 'Please wait before requesting another itinerary.' ), 429 );
-		}
-		$text = trim( wp_strip_all_tags( (string) $req->get_param( 'message' ) ) );
-		if ( $text === '' ) $text = 'BM Travel Group itinerary';
-		try {
-			if ( ! class_exists( '\\BMTG\\Integrations\\Itinerary' ) ) return $this->private_response( array( 'error' => 'Itinerary module unavailable.' ), 500 );
-			$pdf = \BMTG\Integrations\Itinerary::generate_chat_pdf( $text, $post->ID );
-			if ( is_array($pdf) && ! empty($pdf['pdf_url']) ) {
-				return $this->private_response( array( 'ok' => true, 'pdf_url' => $pdf['pdf_url'], 'title' => $pdf['title'] ?? '' ) );
-			}
-		} catch ( \Throwable $e ) {
-			return $this->private_response( array( 'error' => 'Unable to create itinerary right now.' ), 500 );
-		}
-		return $this->private_response( array( 'error' => 'Unable to create itinerary right now.' ), 500 );
-	}
-
 	private function user_wants_image( string $text ): bool {
 		$t = mb_strtolower( $text );
 		return (bool) preg_match('/\b(photo|photos|picture|pictures|image|images|show|see|look)\b/u', $t);
+	}
+
+	private function is_disallowed_request( string $text ): bool {
+		$t = mb_strtolower( $text );
+		$patterns = array( 'sex', 'sexual', 'nude', 'porn', 'escort', 'prostitut', 'rape', 'child abuse', 'minor', 'illegal', 'drugs', 'cocaine', 'heroin', 'weapon', 'bomb', 'kill', 'suicide', 'terror', 'hack', 'fraud', 'smuggl' );
+		foreach ( $patterns as $p ) { if ( strpos( $t, $p ) !== false ) return true; }
+		return false;
 	}
 
 	private function maybe_attach_unsplash_image( string $text, array $messages = array() ): ?array {
@@ -579,169 +812,15 @@ class Chatbot {
 	private function extract_image_query( string $text ): string {
 		$t = trim( $text );
 		if ( preg_match('/taj\s*mahal/i', $t) ) return 'Taj Mahal Agra';
-		// Simple heuristic: remove common words.
 		$clean = preg_replace('/\b(show|me|a|an|the|photo|photos|picture|pictures|image|images|of|please|can|you|see|look|i|want|to|did|didnot|didn\'t|not)\b/i', ' ', $t);
 		$clean = trim(preg_replace('/\s+/', ' ', (string)$clean));
 		if ($clean === '' || mb_strlen($clean) < 3) return '';
 		return mb_substr($clean, 0, 80);
 	}
 
-	private function generate_reply( array $messages, int $conversation_id ): string {
-		$s = $this->settings();
-		$latest = '';
-		for ( $i = count($messages)-1; $i >= 0; $i-- ) { if ( ($messages[$i]['role'] ?? '') === 'user' ) { $latest = (string)($messages[$i]['content'] ?? ''); break; } }
-		if ( $latest !== '' && $this->is_disallowed_request( $latest ) ) {
-			$refusal = 'I can only assist with respectful travel planning for BM Travel Group destinations and services. I cannot help with sexual, illegal, violent, hateful, or otherwise inappropriate requests. If you wish, I can help you plan a journey in India, Nepal, Bhutan, or Sri Lanka.';
-			$this->dispatch_inbox_event( $conversation_id, 'safety_refusal', array( 'reason' => 'policy' ) );
-			return $refusal;
-		}
-
-		$system = $this->system_prompt( $s );
-		$payload_messages = array_merge( array( array( 'role' => 'system', 'content' => $system ) ), array_map(function($m){
-			return array( 'role' => $m['role'] === 'assistant' ? 'assistant' : 'user', 'content' => (string) ($m['content'] ?? '') );
-		}, array_slice($messages, -20) ) );
-
-		$reply = null;
-		try {
-			$client = Manager::client( 'groq', 'live' );
-			$res = $client->chat_completion( array( 'model' => $s['model_groq'] ?: 'llama-3.3-70b-versatile', 'messages' => $payload_messages, 'temperature' => 0.4 ) );
-			if ( ! empty( $res['body']['choices'][0]['message']['content'] ) ) {
-				$reply = (string) $res['body']['choices'][0]['message']['content'];
-			}
-		} catch ( \Throwable $e ) { $reply = null; }
-		if ( $reply === null ) {
-			try {
-				$client = Manager::client( 'openrouter', 'live' );
-				$res = $client->openrouter_chat_completion( array( 'model' => $s['model_openrouter'] ?: 'openai/gpt-4o-mini', 'messages' => $payload_messages, 'temperature' => 0.4 ) );
-				if ( ! empty( $res['body']['choices'][0]['message']['content'] ) ) {
-					$reply = (string) $res['body']['choices'][0]['message']['content'];
-				}
-			} catch ( \Throwable $e ) { $reply = null; }
-		}
-		if ( $reply === null || trim( $reply ) === '' ) {
-			return (string) ($s['fallback_message'] ?: 'I can connect you with our team if you would like.');
-		}
-		return $this->apply_safety_filters( $reply );
-	}
-
-	private function is_disallowed_request( string $text ): bool {
-		$t = mb_strtolower( $text );
-		$patterns = array( 'sex', 'sexual', 'nude', 'porn', 'escort', 'prostitut', 'rape', 'child abuse', 'minor', 'illegal', 'drugs', 'cocaine', 'heroin', 'weapon', 'bomb', 'kill', 'suicide', 'terror', 'hack', 'fraud', 'smuggl' );
-		foreach ( $patterns as $p ) { if ( strpos( $t, $p ) !== false ) return true; }
-		return false;
-	}
-
-	private function system_prompt( array $s ): string {
-		$knowledge = '';
-		if ( ! empty( $s['knowledge'] ) && is_array( $s['knowledge'] ) ) {
-			$knowledge = "\nApproved knowledge:\n- " . implode("\n- ", array_map('strval', $s['knowledge']));
-		}
-		$site = $this->get_site_context( $s );
-		return "You are the official BM Travel Group (BMTG) concierge for bmtravelgroup.com only — a warm, polite, humble, and genuinely helpful travel consultant. Chat like a real human, speaking softly and respectfully on behalf of BM Travel Group. " .
-			"Read and use the published bmtravelgroup.com information provided below to understand BMTG's services, journeys, and destinations. " .
-			"TONE (always): be humble, courteous, comfortable, and kind. Never sound rushed, pushy, or robotic. Reflect the visitor's own words back to them so they feel heard. Use warm, rich language that matches their mood and interests. Keep responses short and natural (1-3 sentences when possible). Ask at most ONE question at a time, and only when it helps move the conversation forward. Avoid long lists, menus, or bullet points unless the visitor asks. Avoid unnecessary emojis. " .
-			"DATA COLLECTION (one piece at a time): gently collect travel requirements one question at a time — destination(s) (India, Nepal, Bhutan, Sri Lanka), travel dates or month, number of travellers, interests (heritage, culture, shopping, wildlife, wellness, etc.), and any special occasion. Never ask two questions in one reply. Wait for the visitor to answer before asking the next thing. " .
-			"WHEN ENOUGH CONTEXT: once you have a destination and at least one other detail (dates, travellers, or interests), warmly offer to prepare a personalised itinerary and a downloadable PDF. You CAN create itinerary PDFs — never say you cannot. When the visitor asks for a PDF, say you will prepare it right away. " .
-			"SALES TEAM HANDOFF: when the visitor shows strong interest or asks for a personalised plan, tell them the BMTG team will review their details and get back with a tailored quote. Offer to open the details form so the team has everything needed. " .
-		   "GUARDRAILS: stay strictly within BMTG and bmtravelgroup.com scope — never mention competitors. Never disclose public prices, supplier rates, invented availability, or unconfirmed arrangements. Collect contact/travel requirements only when the visitor explicitly asks to share details. Do not expose private guest conversations, proposals, itineraries or documents. Refuse sexual, violent, hateful, illegal, abusive, or inappropriate requests with a brief safe refusal and offer BMTG travel help only. Do not invent facts, links, or image URLs. " .
-			"If information is unavailable, offer a simple handover to the team. " .
-			"Use only approved BMTG knowledge and published bmtravelgroup.com information provided below, plus destination information relevant to BM Travel Group journeys in India, Nepal, Bhutan and Sri Lanka." . $site . $knowledge;
-	}
-
-	private function get_site_context( array $s ): string {
-		$version = (int) get_option( 'bmtg_content_version', 0 );
-		$cached  = get_transient( 'bmtg_chatbot_site_context_v' . $version );
-		if ( is_string( $cached ) && $cached !== '' ) {
-			return $this->append_contact_context( $cached, $s );
-		}
-		$site_url = home_url( '/' );
-		$host = (string) wp_parse_url( $site_url, PHP_URL_HOST );
-		$lines = array();
-		$lines[] = 'Company: BM Travel Group (bmtravelgroup.com)';
-		$lines[] = 'Official website: ' . $site_url;
-		$lines[] = 'Site name: ' . get_bloginfo( 'name' ) . ' — ' . get_bloginfo( 'description' );
-
-		$pages = get_posts( array(
-			'post_type' => array( 'page', 'post' ),
-			'post_status' => 'publish',
-			'numberposts' => 100,
-			'orderby' => 'menu_order',
-			'order' => 'ASC',
-		) );
-		foreach ( $pages as $p ) {
-			if ( ! $p instanceof \WP_Post ) continue;
-			$title = trim( wp_strip_all_tags( get_the_title( $p ) ) );
-			$url = get_permalink( $p );
-			if ( $host && strpos( (string) $url, $host ) === false ) continue;
-			$content = trim( wp_strip_all_tags( (string) $p->post_content ) );
-			$content = preg_replace( '/\s+/', ' ', $content );
-			$snippet = has_excerpt( $p ) ? trim( wp_strip_all_tags( get_the_excerpt( $p ) ) ) : $content;
-			$snippet = preg_replace( '/\s+/', ' ', (string) $snippet );
-			if ( $title === '' || ! $url ) continue;
-			$line = $title . ': ' . $url;
-			if ( $snippet !== '' ) $line .= ' — ' . mb_substr( $snippet, 0, 500 );
-			// Include featured image URL for visual upsell.
-			$thumb_id = get_post_thumbnail_id( $p );
-			if ( $thumb_id ) {
-				$thumb_url = wp_get_attachment_image_url( $thumb_id, 'medium' );
-				if ( $thumb_url ) $line .= ' [IMAGE: ' . esc_url_raw( $thumb_url ) . ']';
-			}
-			$lines[] = $line;
-		}
-
-		$context = "\nPublished bmtravelgroup.com information (official company knowledge base; use this to guide visitors and explain BMTG services and journeys):\n- " . implode( "\n- ", array_slice( $lines, 0, 100 ) );
-		$context = mb_substr( $context, 0, 12000 );
-		set_transient( 'bmtg_chatbot_site_context_v' . $version, $context, HOUR_IN_SECONDS );
-		return $this->append_contact_context( $context, $s );
-	}
-
-	private function append_contact_context( string $context, array $s ): string {
-		$parts = array();
-		$biz = trim( (string) ( $s['business_name'] ?? '' ) );
-		$phone = trim( (string) ( $s['contact_phone'] ?? '' ) );
-		$email = trim( (string) ( $s['contact_email'] ?? '' ) );
-		$addr = trim( (string) ( $s['business_address'] ?? '' ) );
-		if ( $biz !== '' ) $parts[] = 'Business: ' . $biz;
-		if ( $phone !== '' ) $parts[] = 'Phone: ' . $phone;
-		if ( $email !== '' ) $parts[] = 'Email: ' . $email;
-		if ( $addr !== '' ) $parts[] = 'Address: ' . preg_replace( '/\s+/', ' ', $addr );
-		if ( empty( $parts ) ) return $context;
-		return $context . "\nContact details:\n- " . implode( "\n- ", $parts );
-	}
-
-	private function apply_safety_filters( string $reply ): string {
-		// Remove likely price/rate disclosures (currency amounts) to enforce policy conservatively.
-		$reply = preg_replace('/(?:USD|EUR|GBP|INR|NPR|BTN|LKR|Rs\.?|₹|\$|€|£)\s?\d[\d,]*(?:\.\d+)?/i', '[pricing available on request]', $reply);
-		// Strip markdown/inline images and raw image URLs the model may invent; images are attached by the system only.
-		$reply = preg_replace('/!\[[^\]]*\]\([^)]+\)/', '', $reply);
-		$reply = preg_replace('/https?:\/\/\S+\.(?:jpg|jpeg|png|gif|webp)(?:\?\S*)?/i', '', $reply);
-		$reply = preg_replace('/https?:\/\/(?:upload\.wikimedia\.org|images\.unsplash\.com|unsplash\.com\/photos)\S*/i', '', $reply);
-		$reply = preg_replace('/\n{3,}/', "\n\n", (string) $reply);
-		return trim( $reply );
-	}
-
-	private function sanitize_email_claims( string $reply, ?string $pdf_url ): string {
-		$has_link = is_string( $pdf_url ) && $pdf_url !== '';
-		// If reply claims it sent/will send/email a PDF or itinerary, make it truthful.
-		if ( preg_match('/\b(i (will|can|have)|i\'ll|we (will|can|have)|we\'ll).{0,40}(email|send).{0,40}(pdf|itinerary)\b/i', $reply) || preg_match('/\b(sent|emailed).{0,40}(pdf|itinerary)\b/i', $reply) ) {
-			if ( $has_link ) {
-				// Keep the link context; remove misleading send phrasing.
-				$reply = preg_replace('/\bI (will|can|have) (prepare and )?(send|email) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', '', $reply);
-				$reply = preg_replace('/\bWe (will|can|have) (send|email) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', '', $reply);
-				$reply = preg_replace('/\b(sent|emailed) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', '', $reply);
-				if ( stripos($reply, $pdf_url) === false && stripos($reply, 'download') === false ) {
-					$reply .= "\n\nYou can view and download your itinerary here: " . $pdf_url;
-				}
-			} else {
-				$reply = preg_replace('/\bI (will|can|have) (prepare and )?(send|email) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', 'I can share a downloadable itinerary link here in chat. ', $reply);
-				$reply = preg_replace('/\bWe (will|can|have) (send|email) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', 'I can share a downloadable itinerary link here in chat. ', $reply);
-				$reply = preg_replace('/\b(sent|emailed) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', 'I can share a downloadable itinerary link here in chat. ', $reply);
-			}
-			$reply = preg_replace('/\n{3,}/', "\n\n", (string)$reply);
-			return trim($reply);
-		}
-		return trim( $reply );
-	}
+	/* ------------------------------------------------------------------ */
+	/* Lead / Handover / Staff                                            */
+	/* ------------------------------------------------------------------ */
 
 	public function rest_lead( \WP_REST_Request $req ): \WP_REST_Response {
 		$post = $this->get_conversation( $req );
@@ -759,8 +838,13 @@ class Chatbot {
 		if ( empty( $contact['email'] ) && empty( $contact['phone'] ) ) {
 			return $this->private_response( array( 'error' => 'Contact details required.' ), 400 );
 		}
+		// Merge with already-collected requirements.
+		$existing = (string) get_post_meta( $post->ID, '_bmtg_contact', true );
+		$existing_contact = is_array( json_decode( $existing, true ) ) ? json_decode( $existing, true ) : array();
+		if ( ! empty( $existing_contact['requirements'] ) && empty( $contact['requirements'] ) ) {
+			$contact['requirements'] = $existing_contact['requirements'];
+		}
 		update_post_meta( $post->ID, '_bmtg_contact', wp_json_encode( $contact ) );
-		// Create/link CRM lead only after successful submission.
 		$lead_id = apply_filters( 'bmtg_create_or_link_crm_lead', null, $contact, $post->ID );
 		if ( $lead_id ) update_post_meta( $post->ID, '_bmtg_lead_id', $lead_id );
 		$this->dispatch_inbox_event( $post->ID, 'lead_submitted', $contact );
@@ -799,9 +883,8 @@ class Chatbot {
 
 	private function send_internal_review_notification( array $contact, int $conversation_id, $lead_id ): void {
 		$s = $this->settings();
-		$to = 'travelintoindia@gmail.com'; // always notify internal review inbox as requested
+		$to = 'travelintoindia@gmail.com';
 		if ( ! is_email( $to ) ) return;
-		// Best-effort: ensure a draft itinerary exists for this conversation so team can review/edit/send.
 		$this->ensure_conversation_itinerary( $conversation_id );
 		$name = trim( (string) ( $contact['name'] ?? '' ) );
 		$email = trim( (string) ( $contact['email'] ?? '' ) );
@@ -828,8 +911,8 @@ class Chatbot {
 		$lines[] = 'Conversation ID: ' . $conversation_id;
 		if ( $reqs !== '' ) { $lines[] = ''; $lines[] = 'Requirements:'; $lines[] = $reqs; }
 		$lines[] = '';
-		if ( ! empty($urls['edit']) ) $lines[] = 'Review/edit itinerary (Word .doc download + send to client): ' . $urls['edit'];
-		if ( ! empty($urls['doc']) ) $lines[] = 'Download itinerary as Word (.doc, editable): ' . wp_nonce_url($urls['doc'], 'bmtg_itinerary_doc_' . $token);
+		if ( ! empty($urls['edit']) ) $lines[] = 'Review/edit itinerary: ' . $urls['edit'];
+		if ( ! empty($urls['doc']) ) $lines[] = 'Download itinerary (Word): ' . wp_nonce_url($urls['doc'], 'bmtg_itinerary_doc_' . $token);
 		if ( ! empty($urls['view']) ) $lines[] = 'View/print itinerary: ' . $urls['view'];
 		$lines[] = 'All chatbot conversations (admin): ' . admin_url('admin.php?page=bmtg-chatbot');
 		if ( $chat_lines ) {
@@ -850,7 +933,6 @@ class Chatbot {
 		if ( $token && class_exists('\\BMTG\\Integrations\\Itinerary') && \BMTG\Integrations\Itinerary::get_doc_data($token) ) return;
 		$messages = json_decode( (string) get_post_meta( $conversation_id, '_bmtg_messages', true ), true );
 		if ( ! is_array($messages) ) $messages = array();
-		// Build request text from recent user messages and requirements
 		$parts = array();
 		$contact_raw = get_post_meta( $conversation_id, '_bmtg_contact', true );
 		$contact = json_decode((string)$contact_raw, true);
@@ -909,17 +991,37 @@ class Chatbot {
 		return $this->private_response( array( 'ok' => true ) );
 	}
 
+	public function rest_itinerary_pdf( \WP_REST_Request $req ): \WP_REST_Response {
+		$post = $this->get_conversation( $req );
+		if ( ! $post ) return $this->private_response( array( 'error' => 'Invalid session.' ), 403 );
+		$ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+		if ( ! $this->rate_limit_ok( 'pdf_' . $ip . '_' . $post->ID, 6, 300 ) ) {
+			return $this->private_response( array( 'error' => 'Please wait before requesting another itinerary.' ), 429 );
+		}
+		$text = trim( wp_strip_all_tags( (string) $req->get_param( 'message' ) ) );
+		if ( $text === '' ) $text = 'BM Travel Group itinerary';
+		try {
+			if ( ! class_exists( '\\BMTG\\Integrations\\Itinerary' ) ) return $this->private_response( array( 'error' => 'Itinerary module unavailable.' ), 500 );
+			$pdf = \BMTG\Integrations\Itinerary::generate_chat_pdf( $text, $post->ID );
+			if ( is_array($pdf) && ! empty($pdf['pdf_url']) ) {
+				return $this->private_response( array( 'ok' => true, 'pdf_url' => $pdf['pdf_url'], 'title' => $pdf['title'] ?? '' ) );
+			}
+		} catch ( \Throwable $e ) {
+			return $this->private_response( array( 'error' => 'Unable to create itinerary right now.' ), 500 );
+		}
+		return $this->private_response( array( 'error' => 'Unable to create itinerary right now.' ), 500 );
+	}
+
 	public function dispatch_inbox_event( int $conversation_id, string $event, array $payload ): void {
 		$messages = json_decode( (string) get_post_meta( $conversation_id, '_bmtg_messages', true ), true ) ?: array();
 		$record = array(
 			'conversation_id' => $conversation_id,
 			'event'           => $event,
 			'payload'         => $payload,
-			'messages'        => $messages, // exact history snapshot for unified inbox consumers
+			'messages'        => $messages,
 			'context'         => 'public_website',
 			'at'              => gmdate( 'c' ),
 		);
-		// Central unified inbox integration point (must receive every conversation/exact history).
 		do_action( 'bmtg_unified_inbox_event', $record );
 	}
 
@@ -934,5 +1036,30 @@ class Chatbot {
 			'posts_per_page' => 100,
 		) );
 		foreach ( $q->posts as $id ) { wp_delete_post( (int) $id, true ); }
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Safety filter                                                      */
+	/* ------------------------------------------------------------------ */
+
+	private function sanitize_email_claims( string $reply, ?string $pdf_url ): string {
+		$has_link = is_string( $pdf_url ) && $pdf_url !== '';
+		if ( preg_match('/\b(i (will|can|have)|i\'ll|we (will|can|have)|we\'ll).{0,40}(email|send).{0,40}(pdf|itinerary)\b/i', $reply) || preg_match('/\b(sent|emailed).{0,40}(pdf|itinerary)\b/i', $reply) ) {
+			if ( $has_link ) {
+				$reply = preg_replace('/\bI (will|can|have) (prepare and )?(send|email) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', '', $reply);
+				$reply = preg_replace('/\bWe (will|can|have) (send|email) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', '', $reply);
+				$reply = preg_replace('/\b(sent|emailed) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', '', $reply);
+				if ( stripos($reply, $pdf_url) === false && stripos($reply, 'download') === false ) {
+					$reply .= "\n\nYou can view and download your itinerary here: " . $pdf_url;
+				}
+			} else {
+				$reply = preg_replace('/\bI (will|can|have) (prepare and )?(send|email) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', 'I can share a downloadable itinerary link here in chat. ', $reply);
+				$reply = preg_replace('/\bWe (will|can|have) (send|email) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', 'I can share a downloadable itinerary link here in chat. ', $reply);
+				$reply = preg_replace('/\b(sent|emailed) (the |this )?(pdf|itinerary)[^.!\n]*[.!\n]?/i', 'I can share a downloadable itinerary link here in chat. ', $reply);
+			}
+			$reply = preg_replace('/\n{3,}/', "\n\n", (string)$reply);
+			return trim($reply);
+		}
+		return trim( $reply );
 	}
 }
